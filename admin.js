@@ -3,9 +3,52 @@
 // (confere sessão, segundo fator, nível e grava a auditoria). Nenhuma chave de serviço existe aqui.
 // Regras de segurança do código: nada de innerHTML nem de estilo/handler inline (a CSP da página proíbe);
 // todo texto vindo do servidor entra no DOM por textContent (função h abaixo).
-(() => {
+(async () => {
   "use strict";
   if (self !== top) { document.documentElement.textContent = ""; return; } // nunca dentro de moldura de outro site
+
+  // ---------- endereço não divulgado ----------
+  // O formulário de login só aparece depois que este aparelho abre o endereço com a chave:
+  //   https://admin.vtgmotors.com.br/#k=<chave>
+  // Aqui existe apenas o SHA-256 da chave; a chave em si nunca entra no código nem no repositório.
+  // Sem ela a página mostra um aviso neutro e nem inicia o cliente do Supabase.
+  // É uma camada de discrição: NÃO substitui senha + segundo fator, e quem ler este arquivo consegue ignorá-la.
+  // Para trocar a chave: gerar outra, calcular o SHA-256 e trocar a constante (aparelhos já liberados perdem a liberação).
+  const CHAVE_SHA256 = "79043b5990de9d7183a783f281b3b98203c978e01734b729d10f13e712cb6121";
+  const LIBERADO = "vtg-admin-liberado"; // localStorage: { t: quando foi liberado, h: início do SHA-256 da chave }
+  const LIBERADO_MS = 30 * 24 * 60 * 60 * 1000; // a liberação vale 30 dias neste aparelho
+  async function sha256Hex(txt) {
+    const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(txt));
+    return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
+  }
+  async function portao() {
+    try {
+      const m = /^#k=([A-Za-z0-9_-]{16,128})$/.exec(location.hash);
+      if (m) {
+        history.replaceState(null, "", location.pathname + "#/painel"); // tira a chave da barra de endereço
+        if ((await sha256Hex(m[1])) === CHAVE_SHA256) {
+          localStorage.setItem(LIBERADO, JSON.stringify({ t: Date.now(), h: CHAVE_SHA256.slice(0, 16) }));
+          return true;
+        }
+      }
+      const v = JSON.parse(localStorage.getItem(LIBERADO) || "null");
+      return !!v && v.h === CHAVE_SHA256.slice(0, 16) && v.t <= Date.now() && Date.now() - v.t < LIBERADO_MS;
+    } catch { return false; }
+  }
+  if (!(await portao())) {
+    document.title = "Página não encontrada";
+    document.documentElement.classList.add("ok");
+    const aviso = document.createElement("p");
+    aviso.className = "muted";
+    aviso.textContent = "Página não encontrada.";
+    const caixa = document.createElement("div");
+    caixa.className = "centro";
+    caixa.append(aviso);
+    document.getElementById("root").replaceChildren(caixa);
+    // colar o endereço com a chave na mesma aba só muda o "#": recarrega para valer
+    addEventListener("hashchange", () => { if (/^#k=/.test(location.hash)) location.reload(); });
+    return;
+  }
   document.documentElement.classList.add("ok");
 
   const BASE = "https://qcvjxcxqnqolsmgrbias.supabase.co";
