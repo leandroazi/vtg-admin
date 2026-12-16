@@ -675,11 +675,11 @@
   };
 
   // ---------- sessão: inatividade e outras abas ----------
-  const OCIOSO_MS = 15 * 60 * 1000;
+  const OCIOSO_MS = 2 * 60 * 60 * 1000; // 2 horas (era 15 minutos até 16/12/2026)
   let ultimo = Date.now();
   for (const ev of ["pointerdown", "keydown", "scroll"]) addEventListener(ev, () => { ultimo = Date.now(); }, { passive: true });
   setInterval(async () => {
-    if (eu && Date.now() - ultimo > OCIOSO_MS) { await sb.auth.signOut(); telaLogin("Você foi desconectado por inatividade (15 minutos)."); }
+    if (eu && Date.now() - ultimo > OCIOSO_MS) { await sb.auth.signOut(); telaLogin("Você foi desconectado por inatividade (2 horas)."); }
   }, 30000);
   sb.auth.onAuthStateChange((ev) => { if (ev === "SIGNED_OUT" && eu) { eu = null; telaLogin(); } });
 
