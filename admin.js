@@ -40,6 +40,7 @@
   const brl = (n) => Number(n || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 });
   const num = (n) => Number(n || 0).toLocaleString("pt-BR");
   const NV = { leitura: 1, admin: 2, dono: 3 };
+  const cpfFmt = (v) => { const d = String(v || "").replace(/\D/g, "").slice(0, 11); let s = d.slice(0, 3); if (d.length > 3) s += "." + d.slice(3, 6); if (d.length > 6) s += "." + d.slice(6, 9); if (d.length > 9) s += "-" + d.slice(9, 11); return s; };
   const NIVEL_TXT = { dono: "Dono", admin: "Administrador", leitura: "Somente leitura" };
 
   const ERROS = {
@@ -65,6 +66,10 @@
     id_invalido: "Identificador inválido.",
     nao_encontrado: "Não encontrado (talvez já tenha mudado).",
     ref_ambigua: "Referência ambígua.",
+    nao_identificado: "Este despachante ainda não informou nome e CPF.",
+    cpf_invalido: "CPF inválido. Confira os números.",
+    cpf_em_uso: "Este CPF já pertence a outro despachante.",
+    nome_invalido: "Informe o nome completo (nome e sobrenome, só letras).",
     nivel_invalido: "Nível inválido.",
     chave_invalida: "Chave desconhecida.",
     valor_invalido: "Valor inválido.",
@@ -426,6 +431,9 @@
         h("span", { class: "muted small" }, "O cadastro aberto está desligado: despachantes só nascem por aqui, já verificados.")),
       tabela([
         ["Escritório", (l) => [h("b", {}, l.nome), h("br"), h("span", { class: "muted small" }, [l.cidade, l.uf].filter(Boolean).join("/") || "—")]],
+        ["Responsável", (l) => l.identificado
+          ? [h("b", {}, l.responsavel), h("br"), h("span", { class: "muted small mono" }, l.cpf_mascarado || ""), l.corrigido_em ? h("span", { class: "muted small" }, " · corrigido") : null]
+          : pill("Sem identificação", "warn")],
         ["Contato", (l) => [l.email || "—", h("br"), h("span", { class: "muted small" }, l.telefone || "")]],
         ["Situação", (l) => [l.verificado ? pill("Verificado", "ok") : pill("Não verificado", "warn"), l.tem_papel ? null : pill("sem papel", "bad")]],
         ["Código", (l) => h("span", { class: "mono" }, l.codigo || "—")],
@@ -433,6 +441,7 @@
         ["", (l) => pode ? h("div", { class: "acoes" },
           botao(l.verificado ? "Remover verificação" : "Verificar", "sec sm", async () => { await api("despachante_verificar", { id: l.usuario_id, verificado: !l.verificado }); aviso("Atualizado."); recarregar(); }),
           h("button", { class: "sec sm", type: "button", on: { click: () => formDespachante(l, recarregar) } }, "Editar"),
+          l.identificado ? botao("Identificação", "sec sm", () => verIdentidade(l, recarregar)) : null,
           botao("Novo código", "sec sm", async () => {
             if (!(await confirmar("Gerar novo código", "O código atual deixa de funcionar para novos pedidos. Vínculos já aprovados continuam.", "Gerar novo código"))) return;
             const r = await api("despachante_regenerar_codigo", { id: l.usuario_id }); aviso(`Novo código: ${r.codigo}`); recarregar();
@@ -444,6 +453,41 @@
       ], lista));
   });
 
+  // Identificação do despachante (nome completo + CPF + aceite do termo): CPF inteiro só aqui, só admin/dono, e cada consulta vai para a auditoria.
+  async function verIdentidade(l, aoSalvar) {
+    const d = await api("identidade_ver", { id: l.usuario_id });
+    const linha = (t, v) => h("div", { class: "kv" }, h("div", { class: "muted small" }, t), h("div", {}, v));
+    const corpo = h("div", {},
+      linha("Nome completo", h("b", {}, d.nome_completo)),
+      linha("CPF", h("b", { class: "mono" }, cpfFmt(d.cpf))),
+      linha("Aceite do termo", `versão ${d.termo_versao} · ${dt(d.aceite_em)}`),
+      linha("Endereço de rede do aceite", d.aceite_ip || "—"),
+      linha("Navegador do aceite", h("span", { class: "small" }, d.aceite_agente || "—")),
+      d.corrigido_em ? linha("Última correção", dt(d.corrigido_em)) : null,
+      h("div", { class: "msg warn" }, "Dado pessoal. Esta consulta ficou registrada na auditoria (quem viu, quando e de qual despachante). Não copie nem envie por mensagem."));
+    const jd = janela(`Identificação · ${l.nome}`, corpo, {
+      botoes: NV[eu.nivel] >= 3 ? [h("button", { class: "sec", type: "button", on: { click: () => formCorrigirIdentidade(l, d, () => { jd.fechar(); aoSalvar(); }) } }, "Corrigir")] : [],
+    });
+  }
+  function formCorrigirIdentidade(l, atual, aoSalvar) {
+    const nome = h("input", { maxlength: "120", required: true, value: atual.nome_completo || "", autocomplete: "off" });
+    const cpf = h("input", { maxlength: "14", required: true, inputmode: "numeric", value: cpfFmt(atual.cpf), autocomplete: "off" });
+    cpf.addEventListener("input", () => { cpf.value = cpfFmt(cpf.value); });
+    const av = h("div", {});
+    const ok = h("button", { type: "submit" }, "Salvar correção");
+    const f = h("form", {}, campo("Nome completo", nome), campo("CPF", cpf),
+      h("p", { class: "muted small" }, "A correção fica na auditoria com a sua conta como autora e o nome e o CPF mascarados, antes e depois."), av, h("div", { class: "rod" }, ok));
+    const j = janela(`Corrigir identificação · ${l.nome}`, f);
+    f.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (!(await confirmar("Corrigir identificação", "O despachante não pode alterar estes dados sozinho. Confirma a correção?", "Corrigir", true))) return;
+      ok.disabled = true; av.replaceChildren();
+      try { await api("identidade_corrigir", { id: l.usuario_id, nome: nome.value, cpf: cpf.value }); j.fechar(); aviso("Identificação corrigida."); aoSalvar(); }
+      catch (e) { av.append(h("div", { class: "msg err" }, textoErro(e))); ok.disabled = false; if (e.codigo === "nao_autorizado") erro(e); }
+    });
+    nome.focus();
+  }
+
   function formDespachante(l, aoSalvar) {
     const novo = !l;
     const email = h("input", { type: "email", maxlength: "254", required: true, autocomplete: "off" });
@@ -454,7 +498,7 @@
     const aviso1 = h("div", {});
     const ok = h("button", { type: "submit" }, novo ? "Criar despachante" : "Salvar");
     const f = h("form", {}, novo ? campo("E-mail do despachante (será o login)", email) : null, campo("Nome do escritório", nome), campo("Telefone", tel), h("div", { class: "linha2" }, campo("Cidade", cidade), campo("UF", uf)),
-      novo ? h("p", { class: "muted small" }, "A conta é criada já confirmada e o escritório já entra verificado. Você recebe um link para o despachante escolher a senha.") : null, aviso1, h("div", { class: "rod" }, ok));
+      novo ? h("p", { class: "muted small" }, "A conta é criada já confirmada e o escritório já entra verificado. Você recebe um link para o despachante escolher a senha. No primeiro acesso ele informa o próprio nome completo e CPF e aceita o termo de responsabilidade; sem isso o painel dele não abre.") : null, aviso1, h("div", { class: "rod" }, ok));
     const j = janela(novo ? "Novo despachante" : `Editar · ${l.nome}`, f);
     f.addEventListener("submit", async (ev) => {
       ev.preventDefault(); ok.disabled = true; aviso1.replaceChildren();
@@ -605,7 +649,7 @@
   });
 
   // ---------- auditoria ----------
-  const ACOES_AUD = ["acesso_negado", "usuario_banir", "usuario_link_acesso", "usuarios_listar", "usuario_detalhe", "despachante_criar", "despachante_editar", "despachante_verificar", "despachante_regenerar_codigo", "vinculo_revogar", "pacote_revogar", "anuncio_publicar", "anuncio_excluir", "denuncia_descartar", "config_definir", "admin_adicionar", "admin_alterar", "master_definir"];
+  const ACOES_AUD = ["acesso_negado", "usuario_banir", "usuario_link_acesso", "usuarios_listar", "usuario_detalhe", "despachante_criar", "despachante_editar", "despachante_verificar", "despachante_regenerar_codigo", "identidade_ver", "identidade_corrigir", "vinculo_revogar", "pacote_revogar", "anuncio_publicar", "anuncio_excluir", "denuncia_descartar", "config_definir", "admin_adicionar", "admin_alterar", "master_definir"];
   TELAS.auditoria = (c) => {
     let pagina = 0, acao = "";
     const corpo = h("div", {});

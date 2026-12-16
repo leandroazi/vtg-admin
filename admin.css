@@ -101,3 +101,4 @@ td .acoes { display:flex; gap:6px; flex-wrap:wrap; }
   .so-mobile { display:inline-flex; }
   .grade2 { grid-template-columns:1fr; } .conteudo, .topo { padding-left:14px; padding-right:14px; } .linha2 { grid-template-columns:1fr; }
 }
+.kv { margin:10px 0; }
