@@ -165,6 +165,8 @@
     return b;
   }
   const pill = (t, cls) => h("span", { class: `pill ${cls || ""}` }, t);
+  const kpi = (l, val, s, alerta) => h("div", { class: `kpi ${alerta ? "alerta" : ""}` }, h("div", { class: "l" }, l), h("div", { class: "v" }, typeof val === "string" ? val : num(val)), h("div", { class: "s" }, s || " "));
+  const centavos = (n) => Number(n || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
   const abertas = [];
   function janela(titulo, corpo, { larga = false, botoes = [] } = {}) {
@@ -303,7 +305,7 @@
 
   // ---------- estrutura e rotas ----------
   const MENU = [
-    ["painel", "Painel", 1], ["usuarios", "Usuários", 1], ["despachantes", "Despachantes", 1], ["vinculos", "Vínculos e pacotes", 1],
+    ["painel", "Painel", 1], ["uso", "Uso e consultas", 1], ["financeiro", "Assinaturas", 1], ["usuarios", "Usuários", 1], ["despachantes", "Despachantes", 1], ["vinculos", "Vínculos e pacotes", 1],
     ["wvtg", "W-VTG", 1], ["config", "Configurações", 1], ["admins", "Administradores", 3], ["auditoria", "Auditoria", 3],
   ];
   const TELAS = {};
@@ -338,18 +340,18 @@
     }
     return out;
   }
-  function graficoConsultas(serie) {
-    const dias = ultimosDias(14), mapa = new Map((serie || []).map((x) => [String(x.dia).slice(0, 10), x]));
+  function graficoConsultas(serie, n = 14) {
+    const dias = ultimosDias(n), mapa = new Map((serie || []).map((x) => [String(x.dia).slice(0, 10), x]));
     const dados = dias.map((d) => ({ d, t: Number(mapa.get(d)?.total || 0), c: Number(mapa.get(d)?.cache || 0) }));
     const max = Math.max(1, ...dados.map((x) => x.t));
-    const W = 560, H = 170, base = 140, alt = 110, lar = 28, passo = 40;
-    const svg = h("svg:svg", { class: "grafico", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Consultas de placa nos últimos 14 dias" });
+    const W = 560, H = 170, base = 140, alt = 110, passo = 540 / n, lar = passo * 0.7, pular = Math.ceil(n / 14);
+    const svg = h("svg:svg", { class: "grafico", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Consultas de placa nos últimos ${n} dias` });
     dados.forEach((x, i) => {
       const xx = 10 + i * passo, ht = Math.round((x.t / max) * alt), hc = Math.round((x.c / max) * alt);
       svg.append(h("svg:rect", { class: "b1", x: xx, y: base - ht, width: lar, height: ht, rx: 3 }));
       if (hc) svg.append(h("svg:rect", { class: "b2", x: xx, y: base - hc, width: lar, height: hc, rx: 3 }));
-      svg.append(h("svg:text", { x: xx + lar / 2, y: base - ht - 4, "text-anchor": "middle" }, x.t || ""));
-      svg.append(h("svg:text", { x: xx + lar / 2, y: base + 14, "text-anchor": "middle" }, x.d.slice(8, 10) + "/" + x.d.slice(5, 7)));
+      if (n <= 14) svg.append(h("svg:text", { x: xx + lar / 2, y: base - ht - 4, "text-anchor": "middle" }, x.t || ""));
+      if (i % pular === 0) svg.append(h("svg:text", { x: xx + lar / 2, y: base + 14, "text-anchor": "middle" }, x.d.slice(8, 10) + "/" + x.d.slice(5, 7)));
     });
     return svg;
   }
@@ -357,7 +359,6 @@
     const r = await api("resumo");
     if (!c.isConnected) return;
     const u = r.usuarios, v = r.vinculos || {}, p = r.pacotes, w = r.wvtg;
-    const kpi = (l, val, s, alerta) => h("div", { class: `kpi ${alerta ? "alerta" : ""}` }, h("div", { class: "l" }, l), h("div", { class: "v" }, num(val)), h("div", { class: "s" }, s || " "));
     const totalMb = (r.armazenamento || []).reduce((a, b) => a + Number(b.mb || 0), 0), maxMb = Math.max(1, ...(r.armazenamento || []).map((b) => Number(b.mb || 0)));
     const totalConsultas = (r.consultas_14d || []).reduce((a, b) => a + Number(b.total || 0), 0);
     c.replaceChildren(
@@ -380,6 +381,83 @@
             Object.keys(p.por_status || {}).length ? Object.entries(p.por_status).map(([k, n]) => pill(`${k}: ${num(n)}`, "azul")) : h("span", { class: "muted" }, "Nenhum ainda.")),
           h("div", { class: "cartao" }, h("h2", {}, `Armazenamento · ${num(Math.round(totalMb))} MB`),
             (r.armazenamento || []).map((b) => h("div", { class: "barra" }, h("span", {}, b.bucket), h("progress", { max: maxMb, value: Number(b.mb || 0) }), h("span", { class: "muted" }, `${num(b.mb)} MB · ${num(b.arquivos)}`)))))));
+  });
+
+  // ---------- uso e consultas ----------
+  const TIPO_CONSULTA = { basica: "Placa", completa: "Completa", laudo: "Laudo cautelar" };
+  TELAS.uso = (c) => {
+    let dias = 30, pagina = 0;
+    const corpo = h("div", {}), ultimas = h("div", {});
+    const sel = h("select", {}, [7, 30, 90].map((v) => h("option", { value: v, selected: v === dias }, `Últimos ${v} dias`)));
+    sel.addEventListener("change", () => { dias = Number(sel.value); carregar(); });
+    function carregar() {
+      return com(corpo, async () => {
+        const r = await api("uso_detalhe", { dias });
+        if (!corpo.isConnected || r.dias !== dias) return;
+        const k = r.consultas, max = Math.max(1, ...r.funcoes.map((f) => f.total));
+        corpo.replaceChildren(
+          h("div", { class: "kpis" },
+            kpi("Consultas de placa", k.total, `${num(k.basica)} simples · ${num(k.completa)} completas · ${num(k.laudo)} de laudo`),
+            kpi("Consultas pagas", k.pagas, "foram ao fornecedor"),
+            kpi("Atendidas pelo cache", k.cache, "sem custo"),
+            kpi("Contas ativas", r.contas_ativas, "usaram alguma função")),
+          h("div", { class: "cartao" }, h("h2", {}, "Funções mais usadas"),
+            r.funcoes.length ? r.funcoes.map((f) => h("div", { class: "barra uso" }, h("span", {}, f.funcao), h("progress", { max, value: f.total }),
+              h("span", {}, h("b", {}, num(f.total)), h("span", { class: "muted" }, ` · ${num(f.contas)} conta(s) · antes ${num(f.anterior)}`)))) : h("span", { class: "muted" }, "Nada no período."),
+            h("p", { class: "muted small" }, "\"Antes\" é o período anterior de mesmo tamanho. Entram só ações que chegam ao servidor; telas apenas abertas não são medidas. Despesas e vendas contam pela data lançada.")),
+          h("div", { class: "grade2" },
+            h("div", { class: "cartao" }, h("h2", {}, "Consultas por dia"), graficoConsultas(r.por_dia, dias), h("p", { class: "muted small" }, "Azul: total · verde: atendidas pelo cache.")),
+            h("div", { class: "cartao" }, h("h2", {}, "Quem mais consulta"),
+              tabela([["Conta", (q) => [q.nome, q.master ? pill("Master", "warn") : null]], ["Total", (q) => num(q.total)], ["Pagas", (q) => num(q.pagas)]], r.quem_consulta))));
+      });
+    }
+    function listar() {
+      return com(ultimas, async () => {
+        const r = await api("consultas_listar", { pagina });
+        if (!ultimas.isConnected) return;
+        const paginas = Math.max(1, Math.ceil(r.total / 50));
+        ultimas.replaceChildren(tabela([
+          ["Quando", (x) => dt(x.em)], ["Conta", (x) => x.nome], ["Placa", (x) => h("span", { class: "mono" }, x.placa)],
+          ["Tipo", (x) => TIPO_CONSULTA[x.tipo] || x.tipo], ["Origem", (x) => x.cache ? pill("cache", "ok") : pill("paga", "azul")],
+        ], r.itens), h("div", { class: "pag" }, `${num(r.total)} consulta(s) · página ${pagina + 1} de ${paginas}`,
+          h("button", { class: "sec sm", type: "button", disabled: pagina === 0, on: { click: () => { pagina--; listar(); } } }, "Anterior"),
+          h("button", { class: "sec sm", type: "button", disabled: pagina + 1 >= paginas, on: { click: () => { pagina++; listar(); } } }, "Próxima")));
+      });
+    }
+    c.replaceChildren(h("div", { class: "ferramentas" }, sel), corpo, h("h2", {}, "Consultas feitas"), ultimas);
+    carregar(); listar();
+  };
+
+  // ---------- assinaturas ----------
+  TELAS.financeiro = (c) => com(c, async () => {
+    const [r, lista] = await Promise.all([api("financeiro_resumo"), api("assinantes_listar")]);
+    if (!c.isConnected) return;
+    const bruta = r.assinantes * r.preco, liquida = bruta * (1 - r.taxa_apple), pagas = r.consultas_pagas_30d;
+    const maxSemana = Math.max(1, ...r.cadastros_semana.map((s) => s.total));
+    const maxPagas = Math.max(1, pagas.basica, pagas.completa, pagas.laudo);
+    const agora = Date.now();
+    c.replaceChildren(
+      h("div", { class: "kpis" },
+        kpi("Assinantes ativos", r.assinantes, `${num(r.vencidas)} vencida(s)`),
+        kpi("Receita mensal estimada", centavos(bruta), `${centavos(r.preco)} por assinante`),
+        kpi("Depois da Apple", centavos(liquida), `comissão de ${Math.round(r.taxa_apple * 100)}%, antes de impostos`),
+        kpi("Em teste agora", r.em_teste, `teste de ${r.dias_teste} dias`),
+        kpi("Teste acaba em 3 dias", r.teste_acaba_3d, "hora de chamar", r.teste_acaba_3d > 0),
+        kpi("Teste encerrado sem assinar", r.teste_encerrado, `de ${num(r.contas)} contas com login`),
+        kpi("Masters", r.masters, "acesso sem cobrança")),
+      h("div", { class: "grade2" },
+        h("div", { class: "cartao" }, h("h2", {}, "Cadastros por semana"),
+          r.cadastros_semana.length ? r.cadastros_semana.map((s) => h("div", { class: "barra" }, h("span", {}, s.semana.slice(8, 10) + "/" + s.semana.slice(5, 7)), h("progress", { max: maxSemana, value: s.total }), h("span", { class: "muted" }, num(s.total)))) : h("span", { class: "muted" }, "Nenhum nas últimas 8 semanas.")),
+        h("div", { class: "cartao" }, h("h2", {}, "Custo: consultas pagas em 30 dias"),
+          [["Placa", pagas.basica], ["Completa", pagas.completa], ["Laudo", pagas.laudo]].map(([t, n]) => h("div", { class: "barra" }, h("span", {}, t), h("progress", { max: maxPagas, value: n }), h("span", {}, num(n)))),
+          h("p", { class: "muted small" }, "Multiplique pelo preço que o fornecedor cobra por consulta para achar o custo."))),
+      h("h2", {}, "Assinaturas informadas pelo app"),
+      tabela([
+        ["Conta", (a) => a.nome], ["Válida até", (a) => dt(a.validade)],
+        ["Situação", (a) => new Date(a.validade).getTime() > agora ? pill("Ativa", "ok") : pill("Vencida", "bad")],
+        ["Ambiente", (a) => a.ambiente === "producao" ? "App Store" : pill("teste", "warn")], ["Desde", (a) => dt(a.desde)],
+      ], lista),
+      h("p", { class: "muted small" }, `O app informa a assinatura quando é aberto (só na versão nova). Os valores são estimativas: o que a Apple pagou de fato está no App Store Connect.${r.assinaturas_de_teste ? ` Há ${num(r.assinaturas_de_teste)} assinatura(s) de teste, fora da receita.` : ""}`));
   });
 
   // ---------- usuários ----------
@@ -692,7 +770,7 @@
   });
 
   // ---------- auditoria ----------
-  const ACOES_AUD = ["acesso_negado", "usuario_banir", "usuario_link_acesso", "usuarios_listar", "usuario_detalhe", "despachante_criar", "despachante_editar", "despachante_verificar", "despachante_regenerar_codigo", "identidade_ver", "identidade_corrigir", "vinculo_revogar", "pacote_revogar", "anuncio_publicar", "anuncio_excluir", "denuncia_descartar", "config_definir", "admin_adicionar", "admin_alterar", "master_definir"];
+  const ACOES_AUD = ["acesso_negado", "usuario_banir", "usuario_link_acesso", "usuarios_listar", "usuario_detalhe", "despachante_criar", "despachante_editar", "despachante_verificar", "despachante_regenerar_codigo", "identidade_ver", "identidade_corrigir", "vinculo_revogar", "pacote_revogar", "anuncio_publicar", "anuncio_excluir", "denuncia_descartar", "config_definir", "admin_adicionar", "admin_alterar", "master_definir", "uso_detalhe", "consultas_listar", "assinantes_listar"];
   TELAS.auditoria = (c) => {
     let pagina = 0, acao = "";
     const corpo = h("div", {});
