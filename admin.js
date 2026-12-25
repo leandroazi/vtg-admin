@@ -165,7 +165,10 @@
     return b;
   }
   const pill = (t, cls) => h("span", { class: `pill ${cls || ""}` }, t);
-  const kpi = (l, val, s, alerta) => h("div", { class: `kpi ${alerta ? "alerta" : ""}` }, h("div", { class: "l" }, l), h("div", { class: "v" }, typeof val === "string" ? val : num(val)), h("div", { class: "s" }, s || " "));
+  const kpi = (l, val, s, alerta, para) => h(para ? "a" : "div", { class: `kpi ${alerta ? "alerta" : ""} ${para ? "liga" : ""}`, href: para || null }, h("div", { class: "l" }, l), h("div", { class: "v" }, typeof val === "string" ? val : num(val)), h("div", { class: "s" }, s || "\u00a0"));
+  // o assunto escolhido vem no endereço (ex.: #/usuarios?filtro=banidos)
+  const param = (nome) => new URLSearchParams(location.hash.split("?")[1] || "").get(nome);
+  const quadro = (para, ...filhos) => h(para ? "a" : "div", { class: `cartao ${para ? "liga" : ""}`, href: para || null }, ...filhos);
   const centavos = (n) => Number(n || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
   const abertas = [];
@@ -363,21 +366,21 @@
     const totalConsultas = (r.consultas_14d || []).reduce((a, b) => a + Number(b.total || 0), 0);
     c.replaceChildren(
       h("div", { class: "kpis" },
-        kpi("Contas", u.total, `${num(u.com_login)} com login · ${num(u.anonimos)} sem login`),
-        kpi("Ativas em 7 dias", u.ativos_7d, `${num(u.novos_7d)} novas em 7 dias`),
-        kpi("Despachantes", r.despachantes.escritorios, `${num(r.despachantes.verificados)} verificados`),
-        kpi("Vínculos ativos", v.ativo || 0, `${num(v.pendente || 0)} aguardando aprovação`),
-        kpi("Pacotes", p.total, `${num(p.revogados)} revogados`),
-        kpi("Anúncios W-VTG", w.anuncios, `${num(w.publicados)} publicados · ${num(w.lojas)} lojas`),
-        kpi("Denúncias", w.denuncias, "no W-VTG", w.denuncias > 0),
-        kpi("Conversas", r.chat.conversas, `${num(r.chat.mensagens_7d)} mensagens em 7 dias`),
-        kpi("Laudos", r.laudos.total, `${num(r.laudos.ultimos_7d)} em 7 dias`),
-        kpi("Contas bloqueadas", u.banidos, "", u.banidos > 0)),
+        kpi("Contas", u.total, `${num(u.com_login)} com login · ${num(u.anonimos)} sem login`, false, u.total > 0 && "#/usuarios"),
+        kpi("Ativas em 7 dias", u.ativos_7d, `${num(u.novos_7d)} novas em 7 dias`, false, u.ativos_7d > 0 && "#/uso?dias=7"),
+        kpi("Despachantes", r.despachantes.escritorios, `${num(r.despachantes.verificados)} verificados`, false, r.despachantes.escritorios > 0 && "#/despachantes"),
+        kpi("Vínculos ativos", v.ativo || 0, `${num(v.pendente || 0)} aguardando aprovação`, false, (v.ativo || v.pendente) && "#/vinculos"),
+        kpi("Pacotes", p.total, `${num(p.revogados)} revogados`, false, p.total > 0 && "#/vinculos?aba=pacotes"),
+        kpi("Anúncios W-VTG", w.anuncios, `${num(w.publicados)} publicados · ${num(w.lojas)} lojas`, false, w.anuncios > 0 && "#/wvtg?aba=anuncios"),
+        kpi("Denúncias", w.denuncias, "no W-VTG", w.denuncias > 0, w.denuncias > 0 && "#/wvtg?aba=denuncias"),
+        kpi("Conversas", r.chat.conversas, `${num(r.chat.mensagens_7d)} mensagens em 7 dias`, false, r.chat.conversas > 0 && "#/uso?dias=7"),
+        kpi("Laudos", r.laudos.total, `${num(r.laudos.ultimos_7d)} em 7 dias`, false, r.laudos.total > 0 && "#/uso?dias=90"),
+        kpi("Contas bloqueadas", u.banidos, "", u.banidos > 0, u.banidos > 0 && "#/usuarios?filtro=banidos")),
       h("div", { class: "grade2" },
-        h("div", { class: "cartao" }, h("h2", {}, `Consultas de placa · 14 dias (${num(totalConsultas)})`), graficoConsultas(r.consultas_14d),
+        quadro(totalConsultas > 0 && "#/uso", h("h2", {}, `Consultas de placa · 14 dias (${num(totalConsultas)})`), graficoConsultas(r.consultas_14d),
           h("p", { class: "muted small" }, "Azul: total · verde: atendidas pelo cache (sem custo).")),
         h("div", {},
-          h("div", { class: "cartao" }, h("h2", {}, "Pacotes por situação"),
+          quadro(p.total > 0 && "#/vinculos?aba=pacotes", h("h2", {}, "Pacotes por situação"),
             Object.keys(p.por_status || {}).length ? Object.entries(p.por_status).map(([k, n]) => pill(`${k}: ${num(n)}`, "azul")) : h("span", { class: "muted" }, "Nenhum ainda.")),
           h("div", { class: "cartao" }, h("h2", {}, `Armazenamento · ${num(Math.round(totalMb))} MB`),
             (r.armazenamento || []).map((b) => h("div", { class: "barra" }, h("span", {}, b.bucket), h("progress", { max: maxMb, value: Number(b.mb || 0) }), h("span", { class: "muted" }, `${num(b.mb)} MB · ${num(b.arquivos)}`)))))));
@@ -386,7 +389,7 @@
   // ---------- uso e consultas ----------
   const TIPO_CONSULTA = { basica: "Placa", completa: "Completa", laudo: "Laudo cautelar" };
   TELAS.uso = (c) => {
-    let dias = 30, pagina = 0;
+    let dias = [7, 30, 90].includes(Number(param("dias"))) ? Number(param("dias")) : 30, pagina = 0;
     const corpo = h("div", {}), ultimas = h("div", {});
     const sel = h("select", {}, [7, 30, 90].map((v) => h("option", { value: v, selected: v === dias }, `Últimos ${v} dias`)));
     sel.addEventListener("change", () => { dias = Number(sel.value); carregar(); });
@@ -463,10 +466,11 @@
   // ---------- usuários ----------
   const nomeConta = (u) => u.escritorio || u.nome_anunciante || u.nome_usuario || "(sem nome)";
   TELAS.usuarios = (c) => {
-    const estado = { busca: "", filtro: "todos", pagina: 0 };
+    const estado = { busca: "", filtro: param("filtro") === "banidos" ? "banidos" : "todos", pagina: 0 };
     const caixa = h("input", { type: "search", placeholder: "Buscar por nome, e-mail, telefone ou ID", maxlength: "100" });
     const filtro = h("select", {}, [["todos", "Todas as contas"], ["com_login", "Com login"], ["anonimos", "Sem login"], ["despachantes", "Despachantes"], ["masters", "Masters"], ["banidos", "Bloqueadas"]].map(([v, t]) => h("option", { value: v }, t)));
     const lista = h("div", {});
+    filtro.value = estado.filtro;
     async function carregar() {
       lista.replaceChildren(h("p", { class: "muted" }, "Carregando…"));
       try {
@@ -640,7 +644,7 @@
   // ---------- vínculos e pacotes ----------
   const STATUS_VINCULO = { pendente: ["Aguardando", "warn"], ativo: ["Ativo", "ok"], recusado: ["Recusado", "bad"], revogado: ["Encerrado", "bad"] };
   TELAS.vinculos = (c) => {
-    let aba = "vinculos", filtro = "";
+    let aba = param("aba") === "pacotes" ? "pacotes" : "vinculos", filtro = "";
     const corpo = h("div", {});
     const abas = h("div", { class: "abas" });
     const pode = NV[eu.nivel] >= 2;
@@ -683,7 +687,7 @@
 
   // ---------- W-VTG ----------
   TELAS.wvtg = (c) => {
-    let aba = "denuncias", busca = "";
+    let aba = param("aba") === "anuncios" ? "anuncios" : "denuncias", busca = "";
     const corpo = h("div", {}), abas = h("div", { class: "abas" });
     const pode = NV[eu.nivel] >= 2, dono = NV[eu.nivel] >= 3;
     function desenharAbas() { abas.replaceChildren(...[["denuncias", "Denúncias"], ["anuncios", "Anúncios"]].map(([k, t]) => h("button", { class: k === aba ? "ativo" : "", type: "button", on: { click: () => { aba = k; desenharAbas(); carregar(); } } }, t))); }
