@@ -164,6 +164,13 @@
     });
     return b;
   }
+  // rodapé das listas de 50 em 50; mudar(-1 ou +1) troca de página
+  function paginacao(total, nome, pagina, mudar) {
+    const paginas = Math.max(1, Math.ceil(total / 50));
+    return h("div", { class: "pag" }, `${num(total)} ${nome} · página ${pagina + 1} de ${paginas}`,
+      h("button", { class: "sec sm", type: "button", disabled: pagina === 0, on: { click: () => mudar(-1) } }, "Anterior"),
+      h("button", { class: "sec sm", type: "button", disabled: pagina + 1 >= paginas, on: { click: () => mudar(1) } }, "Próxima"));
+  }
   const pill = (t, cls) => h("span", { class: `pill ${cls || ""}` }, t);
   const kpi = (l, val, s, alerta, para) => h(para ? "a" : "div", { class: `kpi ${alerta ? "alerta" : ""} ${para ? "liga" : ""}`, href: para || null }, h("div", { class: "l" }, l), h("div", { class: "v" }, typeof val === "string" ? val : num(val)), h("div", { class: "s" }, s || "\u00a0"));
   // o assunto escolhido vem no endereço (ex.: #/usuarios?filtro=banidos)
@@ -247,12 +254,13 @@
     email.focus();
   }
 
+  const sairDaConta = async () => { await sb.auth.signOut(); telaLogin(); };
   function pedirCodigo(titulo, intro, extra, aoConfirmar) {
     const aviso1 = h("div", {});
     const cod = h("input", { class: "codigo", name: "codigo", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: "6", required: true });
     const ok = h("button", { type: "submit" }, "Confirmar");
     const f = h("form", {}, h("h1", {}, titulo), h("p", { class: "muted small" }, intro), extra, campo("Código de 6 dígitos", cod), h("p", {}), ok, " ",
-      h("button", { class: "sec", type: "button", on: { click: async () => { await sb.auth.signOut(); telaLogin(); } } }, "Cancelar"), aviso1);
+      h("button", { class: "sec", type: "button", on: { click: sairDaConta } }, "Cancelar"), aviso1);
     f.addEventListener("submit", async (ev) => {
       ev.preventDefault(); ok.disabled = true; aviso1.replaceChildren();
       const certo = await aoConfirmar(cod.value.trim());
@@ -297,7 +305,7 @@
       if (e.codigo === "proibido") {
         return caixaCentral(h("h1", {}, "Conta sem acesso"), h("p", {}, "Entrar deu certo, mas esta conta não está autorizada como administradora do VTG."),
           h("p", { class: "muted small" }, "Se você deveria ter acesso, peça ao dono para liberar este e-mail. O segundo fator já ficou ativo."), h("p", {}),
-          h("button", { type: "button", on: { click: async () => { await sb.auth.signOut(); telaLogin(); } } }, "Sair"));
+          h("button", { type: "button", on: { click: sairDaConta } }, "Sair"));
       }
       if (e.codigo === "nao_autorizado") { await sb.auth.signOut(); return telaLogin("Sessão expirada. Entre de novo."); }
       return caixaCentral(h("h1", {}, "Não foi possível entrar"), h("div", { class: "msg err" }, textoErro(e)), h("p", {}),
@@ -314,11 +322,11 @@
   const TELAS = {};
   function montar() {
     const nav = h("nav", { class: "nav" }, MENU.filter((m) => NV[eu.nivel] >= m[2]).map((m) => h("a", { href: `#/${m[0]}`, "data-r": m[0] }, m[1])));
-    const sair = h("button", { class: "sec sm", type: "button", on: { click: async () => { await sb.auth.signOut(); telaLogin(); } } }, "Sair");
+    const sair = h("button", { class: "sec sm", type: "button", on: { click: sairDaConta } }, "Sair");
     root.replaceChildren(h("div", { class: "shell" },
       h("aside", { class: "side" }, h("img", { class: "logo", src: "logo.png", alt: "VTG" }), h("div", { class: "tag" }, "Administração"), nav,
         h("div", { class: "eu" }, h("b", {}, eu.email), NIVEL_TXT[eu.nivel] || eu.nivel, sair)),
-      h("main", { class: "main" }, h("div", { class: "topo" }, h("div", {}, h("h1", { id: "titulo" }), h("p", { id: "sub" })), h("button", { class: "sec sm so-mobile", type: "button", on: { click: async () => { await sb.auth.signOut(); telaLogin(); } } }, "Sair")), h("div", { class: "conteudo", id: "conteudo" }))));
+      h("main", { class: "main" }, h("div", { class: "topo" }, h("div", {}, h("h1", { id: "titulo" }), h("p", { id: "sub" })), h("button", { class: "sec sm so-mobile", type: "button", on: { click: sairDaConta } }, "Sair")), h("div", { class: "conteudo", id: "conteudo" }))));
     rotear();
   }
   function rotear() {
@@ -418,13 +426,10 @@
       return com(ultimas, async () => {
         const r = await api("consultas_listar", { pagina });
         if (!ultimas.isConnected) return;
-        const paginas = Math.max(1, Math.ceil(r.total / 50));
         ultimas.replaceChildren(tabela([
           ["Quando", (x) => dt(x.em)], ["Conta", (x) => x.nome], ["Placa", (x) => h("span", { class: "mono" }, x.placa)],
           ["Tipo", (x) => TIPO_CONSULTA[x.tipo] || x.tipo], ["Origem", (x) => x.cache ? pill("cache", "ok") : pill("paga", "azul")],
-        ], r.itens), h("div", { class: "pag" }, `${num(r.total)} consulta(s) · página ${pagina + 1} de ${paginas}`,
-          h("button", { class: "sec sm", type: "button", disabled: pagina === 0, on: { click: () => { pagina--; listar(); } } }, "Anterior"),
-          h("button", { class: "sec sm", type: "button", disabled: pagina + 1 >= paginas, on: { click: () => { pagina++; listar(); } } }, "Próxima")));
+        ], r.itens), paginacao(r.total, "consulta(s)", pagina, (d) => { pagina += d; listar(); }));
       });
     }
     c.replaceChildren(h("div", { class: "ferramentas" }, sel), corpo, h("h2", {}, "Consultas feitas"), ultimas);
@@ -476,16 +481,13 @@
       try {
         const r = await api("usuarios_listar", { busca: estado.busca, filtro: estado.filtro, pagina: estado.pagina });
         if (!lista.isConnected) return;
-        const paginas = Math.max(1, Math.ceil(r.total / 50));
         lista.replaceChildren(
           tabela([
             ["Nome", (u) => [nomeConta(u), h("br"), u.banido ? pill("Bloqueada", "bad") : null, u.master ? pill("Master", "warn") : null, (u.papeis || []).map((p) => pill(p, "azul"))]],
             ["E-mail", (u) => u.email || h("span", { class: "muted" }, u.anonimo ? "sem login" : "—")],
             ["Telefone", (u) => u.telefone || "—"], ["Criada", (u) => dt(u.criado_em)], ["Último acesso", (u) => dt(u.ultimo_acesso)],
           ], r.itens, (u) => detalheUsuario(u.id, carregar)),
-          h("div", { class: "pag" }, `${num(r.total)} conta(s) · página ${estado.pagina + 1} de ${paginas}`,
-            h("button", { class: "sec sm", type: "button", disabled: estado.pagina === 0, on: { click: () => { estado.pagina--; carregar(); } } }, "Anterior"),
-            h("button", { class: "sec sm", type: "button", disabled: estado.pagina + 1 >= paginas, on: { click: () => { estado.pagina++; carregar(); } } }, "Próxima")));
+          paginacao(r.total, "conta(s)", estado.pagina, (d) => { estado.pagina += d; carregar(); }));
       } catch (e) { if (lista.isConnected) { lista.replaceChildren(h("div", { class: "msg err" }, textoErro(e))); erro(e); } }
     }
     const buscar = () => { estado.busca = caixa.value.trim(); estado.filtro = filtro.value; estado.pagina = 0; carregar(); };
@@ -784,15 +786,12 @@
       return com(corpo, async () => {
         const r = await api("auditoria_listar", { pagina, filtro_acao: acao });
         if (!corpo.isConnected) return;
-        const paginas = Math.max(1, Math.ceil(r.total / 50));
         corpo.replaceChildren(tabela([
           ["Quando", (a) => dt(a.em)], ["Quem", (a) => a.admin_email || "—"], ["Ação", (a) => h("span", { class: "mono" }, a.acao)],
           ["Alvo", (a) => [a.alvo_tipo || "", a.alvo_id ? h("div", { class: "small muted mono" }, String(a.alvo_id).slice(0, 36)) : null]],
           ["Detalhes", (a) => h("div", { class: "json mono", title: JSON.stringify(a.detalhes ?? {}) }, JSON.stringify(a.detalhes ?? {}))],
           ["IP", (a) => a.ip || "—"], ["Resultado", (a) => pill(a.resultado, a.resultado === "ok" ? "ok" : a.resultado === "negado" ? "warn" : "bad")],
-        ], r.itens), h("div", { class: "pag" }, `${num(r.total)} registro(s) · página ${pagina + 1} de ${paginas}`,
-          h("button", { class: "sec sm", type: "button", disabled: pagina === 0, on: { click: () => { pagina--; carregar(); } } }, "Anterior"),
-          h("button", { class: "sec sm", type: "button", disabled: pagina + 1 >= paginas, on: { click: () => { pagina++; carregar(); } } }, "Próxima")));
+        ], r.itens), paginacao(r.total, "registro(s)", pagina, (d) => { pagina += d; carregar(); }));
       });
     }
     c.replaceChildren(h("div", { class: "ferramentas" }, sel, h("span", { class: "muted small" }, "Registro permanente: nem o banco permite alterar ou apagar linhas.")), corpo);
