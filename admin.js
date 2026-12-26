@@ -1313,14 +1313,27 @@
     ];
   }
 
+  const linhaDl = (rotulo, texto) => [h("dt", {}, rotulo), h("dd", {}, texto || "—")];
+
+  // sites e serviços com a conta de cada um; no papel a conta não sai, para o relatório poder ser entregue a outros
+  function abaContas(d, imprimindo) {
+    const link = (url) => (/^https:\/\//.test(url) ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, url.replace(/^https:\/\//, "").replace(/\/$/, "")) : "—");
+    return [
+      nota(`Senhas, códigos e chaves não ficam neste painel. Conferido em ${d.atualizado}.`),
+      ...(d.contas || []).map((g) => h("section", {}, h("h3", { class: "grupo" }, `${g.grupo} (${g.itens.length})`),
+        h("div", { class: "deps" }, g.itens.map(([nome, funcao, url, login]) => h("article", { class: "dep" },
+          h("b", {}, nome),
+          h("dl", {}, linhaDl("Para que serve", funcao), url ? linhaDl("Endereço", link(url)) : null, imprimindo ? null : linhaDl("Login", login))))))),
+    ];
+  }
+
   function abaDependencias(d) {
-    const linha = (rotulo, texto) => [h("dt", {}, rotulo), h("dd", {}, texto || "—")];
     return [
       nota(`Lista conferida em ${d.atualizado}.`),
       ...d.dependencias.map((g) => h("section", {}, h("h3", { class: "grupo" }, `${g.grupo} (${g.itens.length})`),
         h("div", { class: "deps" }, g.itens.map((i) => h("article", { class: "dep" },
           h("b", {}, i[0]), i[4] ? h("span", { class: "det" }, i[4]) : null,
-          h("dl", {}, linha("Para que serve", i[1]), linha("Onde", i[2]), linha("Se faltar", i[3]))))))),
+          h("dl", {}, linhaDl("Para que serve", i[1]), linhaDl("Onde", i[2]), linhaDl("Se faltar", i[3]))))))),
     ];
   }
 
@@ -1372,7 +1385,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
-  const ABAS_INFRA = [["organograma", "Organograma", abaOrganograma], ["passos", "Passo a passo", abaPassos], ["banco", "Banco de dados", abaBanco], ["seguranca", "Segurança", abaSeguranca], ["dependencias", "Dependências", abaDependencias]];
+  const ABAS_INFRA = [["organograma", "Organograma", abaOrganograma], ["contas", "Sites e logins", abaContas], ["passos", "Passo a passo", abaPassos], ["banco", "Banco de dados", abaBanco], ["seguranca", "Segurança", abaSeguranca], ["dependencias", "Dependências", abaDependencias]];
   TELAS.infra = (c) => com(c, async () => {
     const [r, m] = await Promise.all([api("infra_listar"), api("mapa_listar")]);
     if (!c.isConnected) return;
@@ -1381,7 +1394,7 @@
     let aba = ABAS_INFRA.some((x) => x[0] === param("aba")) ? param("aba") : "organograma";
     const corpo = h("div", {}), abas = h("div", { class: "abas nao-imprime" });
     function desenhar() {
-      const quantos = { passos: d.mapa.fluxos.length, banco: d.banco.tabelas.length, seguranca: d.mapa.seguranca.riscos.length, dependencias: d.dependencias.reduce((n, g) => n + g.itens.length, 0) };
+      const quantos = { contas: (d.contas || []).reduce((n, g) => n + g.itens.length, 0), passos: d.mapa.fluxos.length, banco: d.banco.tabelas.length, seguranca: d.mapa.seguranca.riscos.length, dependencias: d.dependencias.reduce((n, g) => n + g.itens.length, 0) };
       abas.replaceChildren(...ABAS_INFRA.map(([k, t]) => h("button", { class: k === aba ? "ativo" : "", type: "button", on: { click: () => { aba = k; desenhar(); } } }, quantos[k] ? `${t} (${quantos[k]})` : t)));
       corpo.replaceChildren();
       juntar(corpo, ABAS_INFRA.find((x) => x[0] === aba)[2](d));
