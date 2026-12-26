@@ -799,43 +799,202 @@
     });
     nome.focus();
   }
-  function tabelaCustos(linhas, recarregar) {
-    return tabela([
-      ["Item", (x) => [h("b", {}, x.nome), h("span", { class: "det" }, x.fornecedor)]],
-      ["Valor", (x) => x.periodo === "gratis" ? pill("Grátis", "ok")
-        : x.valor_centavos == null ? [pill("Não informado", "warn"), h("span", { class: "det" }, PERIODO[x.periodo])]
-          : [h("b", { class: "quantia" }, dinheiro(x.valor_centavos, x.moeda)), h("span", { class: "det" }, PERIODO[x.periodo])]],
-      ["Como é cobrado", (x) => h("div", { class: "texto" }, x.preco, x.observacao ? h("span", { class: "det" }, x.observacao) : null)],
-      ["Vence", (x) => diaBR(x.vencimento)],
-      ["Fonte", (x) => h("div", { class: "texto" }, pill(x.confirmado ? "Confirmado" : "A confirmar", x.confirmado ? "ok" : "warn"), h("span", { class: "det" }, x.fonte || "—"))],
-      ["", (x) => h("div", { class: "acoes" }, botao("Editar", "sec sm", async () => formCusto(x, recarregar)), botao("Excluir", "bad sm", async () => {
-        if (!(await confirmar("Excluir custo", `Excluir "${x.nome}" da lista?`, "Excluir", true))) return;
-        await api("custo_excluir", { id: x.id }); aviso("Custo excluído."); recarregar();
-      }))],
-    ], linhas);
+  // grupos da lista, na ordem de leitura
+  const GRUPOS_CUSTO = [
+    ["Assinaturas e anuidades", (x) => x.periodo === "mensal" || x.periodo === "anual"],
+    ["Cobrados por uso", (x) => x.periodo === "uso"],
+    ["Pagos uma vez", (x) => x.periodo === "unico"],
+    ["Sem cobrança", (x) => x.periodo === "gratis"],
+  ];
+  // situação do valor de cada item (uma só por item)
+  const estadoValor = (x) => (x.valor_centavos == null && x.periodo !== "gratis" ? "sem" : x.confirmado ? "ok" : "confirmar");
+  const ESTADOS = { ok: "Confirmado", confirmar: "A confirmar", sem: "Sem valor" };
+  // centavos por mês; só o que se repete por mês ou por ano tem um valor mensal
+  const porMes = (x) => (x.valor_centavos == null ? null : x.periodo === "mensal" ? x.valor_centavos : x.periodo === "anual" ? x.valor_centavos / 12 : null);
+  const somaMes = (lista) => lista.reduce((s, x) => { const m = porMes(x); if (m != null) s[x.moeda] += m; return s; }, { BRL: 0, USD: 0 });
+  const diasAte = (iso) => Math.round((Date.parse(`${String(iso).slice(0, 10)}T00:00:00Z`) - Date.parse(`${new Date().toLocaleDateString("en-CA", { timeZone: "America/Bahia" })}T00:00:00Z`)) / 86400000);
+  const CAMBIO = "vtg-admin-cambio"; // cotação do dólar digitada por quem usa; fica só neste navegador
+  const lerCambio = () => { try { return localStorage.getItem(CAMBIO) || ""; } catch { return ""; } };
+
+  const kpiBotao = (l, val, s, alerta, fn) => h("button", { class: `kpi liga ${alerta ? "alerta" : ""}`, type: "button", on: { click: fn } },
+    h("div", { class: "l" }, l), h("div", { class: "v" }, typeof val === "string" ? val : num(val)), h("div", { class: "s" }, s || "\u00a0"));
+  const linhaBarra = (rotulo, sub, valor, max, texto, dica, fn, cls) => h("button", { class: "linha-barra", type: "button", title: dica, on: { click: fn } },
+    h("span", { class: "rot" }, rotulo, sub ? h("span", { class: "det" }, sub) : null),
+    h("progress", { class: cls || null, max, value: valor }),
+    h("span", { class: "num" }, texto));
+  const cartao = (titulo, ...filhos) => h("section", { class: "cartao" }, h("h2", {}, titulo), ...filhos);
+
+  // quanto cada item pesa por mês: em reais (com a cotação digitada) ou separado por moeda
+  function pesoPorMes(todos, irPara) {
+    const alvo = h("div", {});
+    const entrada = h("input", { inputmode: "decimal", maxlength: "8", autocomplete: "off", placeholder: "ex.: 5,50", value: lerCambio(), id: "cambio" });
+    function desenhar() {
+      const centavosDolar = paraCentavos(entrada.value) || 0, taxa = centavosDolar / 100;
+      const itens = todos.filter((x) => porMes(x) > 0);
+      const hoje = somaMes(todos.filter((x) => x.situacao === "atual")), tudo = somaMes(todos);
+      const grupo = (titulo, lista, moeda, valorDe) => {
+        const max = Math.max(1, ...lista.map(valorDe));
+        return lista.length ? [titulo ? h("h3", {}, titulo) : null, ...[...lista].sort((a, b) => valorDe(b) - valorDe(a)).map((x) => {
+          const v = valorDe(x), previsto = x.situacao === "previsto";
+          return linhaBarra(x.nome, previsto ? "previsto" : "pago hoje", v, max, dinheiro(Math.round(v), moeda),
+            `${x.nome}: ${dinheiro(Math.round(v), moeda)} por mês (${previsto ? "previsto" : "pago hoje"}). Toque para ver o lançamento.`, () => irPara({ id: x.id }), previsto ? "previsto" : "");
+        })] : null;
+      };
+      const par = (s) => `${dinheiro(Math.round(s.BRL))} + ${dinheiro(Math.round(s.USD), "USD")}`;
+      const convertido = (s) => dinheiro(Math.round(s.BRL + s.USD * taxa));
+      alvo.replaceChildren();
+      juntar(alvo, [
+        !itens.length ? h("p", { class: "muted" }, "Nenhum item com valor mensal ou anual.")
+          : taxa ? grupo(null, itens, "BRL", (x) => porMes(x) * (x.moeda === "USD" ? taxa : 1))
+            : [grupo("Em reais", itens.filter((x) => x.moeda === "BRL"), "BRL", porMes), grupo("Em dólar", itens.filter((x) => x.moeda === "USD"), "USD", porMes)],
+        h("div", { class: "totais" },
+          h("div", {}, h("span", { class: "muted small" }, "Fixo por mês, hoje"), h("b", {}, taxa ? convertido(hoje) : par(hoje))),
+          h("div", {}, h("span", { class: "muted small" }, "Se os previstos entrarem"), h("b", {}, taxa ? convertido(tudo) : par(tudo)))),
+        taxa ? h("p", { class: "muted small" }, `Dólar convertido a ${dinheiro(centavosDolar)}, valor que você digitou. Não inclui impostos do cartão.`) : null,
+      ]);
+    }
+    entrada.addEventListener("input", () => {
+      try { if (paraCentavos(entrada.value)) localStorage.setItem(CAMBIO, entrada.value); else if (!entrada.value) localStorage.removeItem(CAMBIO); } catch { /* sem armazenamento */ }
+      desenhar();
+    });
+    desenhar();
+    return h("section", { class: "cartao largo" },
+      h("div", { class: "cab-cartao" }, h("h2", {}, "Quanto cada item pesa por mês"), h("div", { class: "cambio" }, h("label", { for: "cambio" }, "Juntar em reais, com o dólar a"), entrada)),
+      h("p", { class: "muted small" }, "Só o que se repete por mês ou por ano. Cheio: pago hoje · listrado: previsto. Sem a cotação, cada moeda tem a sua própria escala."),
+      alvo);
   }
+
+  // barra única dividida pela situação do valor; a legenda (com números) é que carrega a informação
+  function situacaoValores(todos, irPara) {
+    const contas = Object.keys(ESTADOS).map((k) => [k, todos.filter((x) => estadoValor(x) === k).length]);
+    const svg = h("svg:svg", { class: "faixa", viewBox: "0 0 100 10", preserveAspectRatio: "none", "aria-hidden": "true" });
+    let x0 = 0;
+    for (const [k, n] of contas) {
+      if (!n) continue;
+      const larg = (n / todos.length) * 100;
+      svg.append(h("svg:rect", { class: `seg-${k}`, x: x0, y: 0, width: larg, height: 10 }, h("svg:title", {}, `${ESTADOS[k]}: ${n} de ${todos.length}`)));
+      x0 += larg;
+    }
+    return cartao("Os valores estão conferidos?", svg,
+      h("div", { class: "legenda" }, contas.map(([k, n]) => h("button", { class: "item-legenda", type: "button", disabled: !n, on: { click: () => irPara({ estado: k }) } },
+        h("span", { class: `ponto seg-${k}` }), `${ESTADOS[k]}: `, h("b", {}, n)))),
+      h("p", { class: "muted small" }, `Conta todos os ${todos.length} lançamentos, inclusive os previstos. Toque numa legenda para ver os itens.`));
+  }
+
+  function porCobranca(todos, irPara) {
+    const contas = Object.entries(PERIODO).map(([k, t]) => [k, t, todos.filter((x) => x.periodo === k).length]).filter((x) => x[2]).sort((a, b) => b[2] - a[2]);
+    const max = Math.max(1, ...contas.map((x) => x[2]));
+    const nome = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+    return cartao("Como os itens são cobrados",
+      contas.map(([k, t, n]) => linhaBarra(nome(t), null, n, max, `${n} ${n === 1 ? "item" : "itens"}`, `${nome(t)}: ${n}. Toque para ver.`, () => irPara({ periodo: k }))));
+  }
+
+  function vencimentos(todos, irPara) {
+    const comData = todos.filter((x) => x.vencimento).sort((a, b) => String(a.vencimento).localeCompare(String(b.vencimento)));
+    const semData = todos.filter((x) => x.situacao === "atual" && !x.vencimento && (x.periodo === "mensal" || x.periodo === "anual"));
+    return cartao("Próximos vencimentos",
+      comData.length ? comData.map((x) => {
+        const d = diasAte(x.vencimento);
+        return h("button", { class: "linha-venc", type: "button", on: { click: () => irPara({ id: x.id }) } },
+          h("span", {}, h("b", {}, x.nome), h("span", { class: "det" }, diaBR(x.vencimento))),
+          pill(d < 0 ? `venceu há ${-d} dia${d === -1 ? "" : "s"}` : d === 0 ? "vence hoje" : `em ${d} dia${d === 1 ? "" : "s"}`, d < 0 ? "bad" : d <= 30 ? "warn" : "ok"));
+      }) : h("p", { class: "muted" }, "Nenhum item tem data preenchida."),
+      semData.length ? h("p", { class: "muted small" }, `Sem data informada: ${semData.map((x) => x.nome).join(", ")}.`) : null);
+  }
+
+  function folgaGratis(u, L) {
+    const medidor = (rotulo, usado, limite, unidade) => {
+      const p = limite ? (usado / limite) * 100 : 0, alerta = p > 80;
+      return h("div", { class: "medidor" },
+        h("div", { class: "cab-medidor" }, h("span", {}, rotulo), h("span", { class: "muted small" }, `${decimal(usado)}${unidade} de ${num(limite)}${unidade}`)),
+        h("progress", { class: alerta ? "cheio" : null, max: limite, value: usado }),
+        h("div", { class: "muted small" }, alerta ? pill("Perto do limite", "warn") : null, `${p < 1 && usado > 0 ? "menos de 1" : Math.round(p)}% usado`));
+    };
+    return cartao("Folga no plano gratuito do Supabase",
+      medidor("Banco de dados", u.banco_mb, L.banco_mb, " MB"),
+      medidor("Arquivos", u.arquivos_mb, L.arquivos_mb, " MB"),
+      medidor("Contas ativas em 30 dias", u.ativos_30d, L.ativos_mes, ""),
+      h("p", { class: "muted small" }, "Passando de um limite, o serviço pede o plano pago."));
+  }
+
+  function painelCustos(r, irPara) {
+    const atuais = r.custos.filter((x) => x.situacao === "atual");
+    const fixo = somaMes(atuais), semValor = atuais.filter((x) => estadoValor(x) === "sem").length;
+    const u = r.uso, L = r.limites;
+    return [
+      h("div", { class: "kpis" },
+        kpiBotao("Fixo em reais, por mês", dinheiro(Math.round(fixo.BRL)), `${dinheiro(Math.round(fixo.BRL * 12))} por ano`, false, () => irPara(null)),
+        kpiBotao("Fixo em dólar, por mês", dinheiro(Math.round(fixo.USD), "USD"), `${dinheiro(Math.round(fixo.USD * 12), "USD")} por ano`, false, () => irPara(null)),
+        kpiBotao("Custos de hoje sem valor", semValor, semValor ? "o total ainda está incompleto" : "todos preenchidos", semValor > 0, () => irPara(semValor ? { estado: "sem" } : null)),
+        kpi("Placas pagas no mês", u.basicas_mes, `cerca de ${dinheiro(u.basicas_mes * L.placa_basica_centavos)} · ${num(u.basicas_total)} desde ${diaBR(u.desde)}`),
+        kpi("Completas e laudos no mês", u.completas_mes + u.laudos_mes, `ao todo: ${num(u.completas_total)} completa${u.completas_total === 1 ? "" : "s"} e ${num(u.laudos_total)} laudo${u.laudos_total === 1 ? "" : "s"}`)),
+      h("div", { class: "painel-custos" },
+        pesoPorMes(r.custos, irPara),
+        situacaoValores(r.custos, irPara),
+        porCobranca(r.custos, irPara),
+        vencimentos(r.custos, irPara),
+        folgaGratis(u, L)),
+    ];
+  }
+
+  function itemCusto(x, recarregar, aberto) {
+    const valor = x.periodo === "gratis" ? h("b", { class: "quantia" }, "Grátis")
+      : x.valor_centavos == null ? h("span", { class: "quantia sem-valor" }, "Não informado")
+        : h("b", { class: "quantia" }, dinheiro(x.valor_centavos, x.moeda));
+    const linha = (rotulo, texto) => (texto ? [h("dt", {}, rotulo), h("dd", {}, texto)] : null);
+    return h("details", { class: "item-custo", open: aberto },
+      h("summary", {},
+        h("span", { class: "nome" }, h("b", {}, x.nome), h("span", { class: "det" }, x.fornecedor)),
+        h("span", { class: "val" }, valor, h("span", { class: "det" }, PERIODO[x.periodo])),
+        h("span", { class: "venc det" }, x.vencimento ? `vence ${diaBR(x.vencimento)}` : ""),
+        h("span", { class: "sit" }, pill(x.confirmado ? "Confirmado" : "A confirmar", x.confirmado ? "ok" : "warn"))),
+      h("div", { class: "corpo" },
+        h("dl", { class: "par" }, linha("Como é cobrado", x.preco), linha("Observação", x.observacao), linha("De onde saiu", x.fonte || "—"), linha("Vence ou renova", x.vencimento && diaBR(x.vencimento))),
+        h("div", { class: "acoes" }, botao("Editar", "sec sm", async () => formCusto(x, recarregar)), botao("Excluir", "bad sm", async () => {
+          if (!(await confirmar("Excluir custo", `Excluir "${x.nome}" da lista?`, "Excluir", true))) return;
+          await api("custo_excluir", { id: x.id }); aviso("Custo excluído."); recarregar();
+        }))));
+  }
+
+  function listaCustos(r, filtro, recarregar, verTodos) {
+    const passa = (x) => !filtro || (filtro.id != null ? x.id === filtro.id : filtro.estado ? estadoValor(x) === filtro.estado : x.periodo === filtro.periodo);
+    const atuais = r.custos.filter((x) => x.situacao === "atual" && passa(x)), previstos = r.custos.filter((x) => x.situacao === "previsto" && passa(x));
+    const caixa = h("div", {});
+    const abrirTudo = h("button", { class: "sec sm", type: "button" }, "Abrir todos");
+    abrirTudo.addEventListener("click", () => {
+      const itens = [...caixa.querySelectorAll("details")], abrir = itens.some((d) => !d.open);
+      for (const d of itens) d.open = abrir;
+      abrirTudo.textContent = abrir ? "Fechar todos" : "Abrir todos";
+    });
+    const rotulo = !filtro ? "" : filtro.id != null ? "um item" : filtro.estado ? ESTADOS[filtro.estado] : `cobrança ${PERIODO[filtro.periodo]}`;
+    const lista = (l) => h("div", { class: "lista-custos" }, l.map((x) => itemCusto(x, recarregar, filtro?.id != null)));
+    juntar(caixa, [
+      filtro ? h("div", { class: "filtro" }, "Mostrando: ", pill(rotulo, "azul"), h("button", { class: "sec sm", type: "button", on: { click: verTodos } }, "Ver todos")) : null,
+      h("div", { class: "secao" }, h("h2", {}, "Custos de hoje"), h("div", { class: "acoes" }, abrirTudo, botao("Adicionar custo", "sm", async () => formCusto(null, recarregar)))),
+      h("p", { class: "muted small" }, "Toque num item para ver como é cobrado, de onde saiu o valor, editar ou excluir."),
+      atuais.length ? GRUPOS_CUSTO.map(([titulo, tem]) => { const l = atuais.filter(tem); return l.length ? [h("h3", {}, `${titulo} (${l.length})`), lista(l)] : null; }) : tabela([], []),
+      h("div", { class: "secao" }, h("h2", {}, "Previstos (ainda não pagos)")),
+      previstos.length ? lista(previstos) : tabela([], []),
+    ]);
+    return caixa;
+  }
+
+  let custosAba = "painel", custosFiltro = null;
   TELAS.custos = (c) => com(c, async () => {
     const r = await api("infra_listar");
     if (!c.isConnected) return;
     $("#sub").textContent = "O que o app custa hoje e de onde saiu cada valor.";
     const recarregar = () => TELAS.custos(c);
-    const atuais = r.custos.filter((x) => x.situacao === "atual"), previstos = r.custos.filter((x) => x.situacao === "previsto");
-    const porAno = { BRL: 0, USD: 0 };
-    for (const x of atuais) if (x.valor_centavos != null && (x.periodo === "mensal" || x.periodo === "anual")) porAno[x.moeda] += x.valor_centavos * (x.periodo === "mensal" ? 12 : 1);
-    const semValor = atuais.filter((x) => x.valor_centavos == null && x.periodo !== "gratis").length;
-    const u = r.uso, L = r.limites;
-    const gastoPlacas = (n) => dinheiro(n * L.placa_basica_centavos);
-    c.replaceChildren(
-      h("div", { class: "kpis" },
-        kpi("Fixo em reais, por mês", dinheiro(Math.round(porAno.BRL / 12)), `${dinheiro(porAno.BRL)} por ano`),
-        kpi("Fixo em dólar, por mês", dinheiro(Math.round(porAno.USD / 12), "USD"), `${dinheiro(porAno.USD, "USD")} por ano`),
-        kpi("Itens sem valor", semValor, semValor ? "o total ainda está incompleto" : "todos preenchidos", semValor > 0),
-        kpi("Placas pagas no mês", u.basicas_mes, `cerca de ${gastoPlacas(u.basicas_mes)} · ${num(u.basicas_total)} desde ${diaBR(u.desde)}`),
-        kpi("Completas e laudos no mês", u.completas_mes + u.laudos_mes, `ao todo: ${num(u.completas_total)} completa${u.completas_total === 1 ? "" : "s"} e ${num(u.laudos_total)} laudo${u.laudos_total === 1 ? "" : "s"}`)),
-      h("div", { class: "secao" }, h("h2", {}, "Custos de hoje"), botao("Adicionar custo", "sm", async () => formCusto(null, recarregar))),
-      tabelaCustos(atuais, recarregar),
-      h("div", { class: "secao" }, h("h2", {}, "Previstos (ainda não pagos)")),
-      tabelaCustos(previstos, recarregar));
+    const corpo = h("div", {}), abas = h("div", { class: "abas" });
+    const irPara = (filtro) => { custosFiltro = filtro; custosAba = "lista"; desenhar(); window.scrollTo(0, 0); };
+    function desenhar() {
+      abas.replaceChildren(...[["painel", "Dashboard"], ["lista", `Lançamentos (${r.custos.length})`]].map(([k, t]) =>
+        h("button", { class: k === custosAba ? "ativo" : "", type: "button", on: { click: () => { custosAba = k; custosFiltro = null; desenhar(); } } }, t)));
+      corpo.replaceChildren();
+      juntar(corpo, [custosAba === "painel" ? painelCustos(r, irPara) : listaCustos(r, custosFiltro, recarregar, () => irPara(null))]);
+    }
+    c.replaceChildren(abas, corpo);
+    desenhar();
   });
 
   // ---------- infraestrutura (para análise técnica; todo o conteúdo vem do servidor) ----------
@@ -864,37 +1023,210 @@
     ];
   }
 
-  function abaOrganograma(d) {
+  // seção que abre e fecha (o conteúdo longo fica recolhido até ser pedido)
+  const dobra = (titulo, conta, ...conteudo) => h("details", { class: "fluxo dobra" },
+    h("summary", {}, h("b", {}, titulo), conta ? h("span", { class: "muted small" }, ` · ${conta}`) : null), ...conteudo);
+  const abrirTodos = (caixa) => {
+    const b = h("button", { class: "sec sm nao-imprime", type: "button" }, "Abrir todos");
+    b.addEventListener("click", () => {
+      const itens = [...caixa.querySelectorAll("details")], abrir = itens.some((x) => !x.open);
+      for (const x of itens) x.open = abrir;
+      b.textContent = abrir ? "Fechar todos" : "Abrir todos";
+    });
+    return b;
+  };
+
+  // palco: as caixas e, atrás delas, um desenho com as setas entre elas (refeito quando o tamanho muda)
+  let numeroPalco = 0;
+  function palco(cls) {
+    const id = `seta${++numeroPalco}`;
+    const desenho = h("svg:svg", { class: "fios", "aria-hidden": "true" });
+    const caixas = h("div", {});
+    const el = h("div", { class: `palco ${cls}` }, desenho, caixas);
+    let pares = () => []; // [caixa de origem, caixa de destino, "vivo" (caminho seguido) | "opcao" (para onde dá para ir)]
+    function ligar() {
+      if (!el.isConnected) return;
+      const base = el.getBoundingClientRect();
+      const ponta = (tipo) => h("svg:marker", { id: `${id}${tipo}`, class: `ponta ${tipo}`, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 8, markerHeight: 8, markerUnits: "userSpaceOnUse", orient: "auto" },
+        h("svg:path", { d: "M0 0L10 5L0 10z" }));
+      // o caminho seguido é desenhado por último, por cima das opções
+      const fios = [...pares()].sort((x, y) => (x[2] === "vivo") - (y[2] === "vivo")).map(([de, para, tipo]) => {
+        const a = de.getBoundingClientRect(), b = para.getBoundingClientRect();
+        const ax = a.left - base.left + a.width / 2, bx = b.left - base.left + b.width / 2;
+        let d;
+        if (b.top >= a.bottom) {
+          const y1 = a.bottom - base.top, y2 = b.top - base.top, meio = y1 + Math.min(12, (y2 - y1) / 2);
+          // quem pula uma camada desce pela margem, para não passar por trás das caixas do meio
+          const pula = Math.abs(para.dataset.camada - de.dataset.camada) > 1;
+          d = pula ? `M${ax} ${y1}V${meio}H${bx < base.width / 2 ? 7 : base.width - 7}V${y2 - 12}H${bx}V${y2}` : `M${ax} ${y1}V${meio}H${bx}V${y2}`;
+        } else {
+          const y = a.top - base.top + a.height / 2, direita = bx > ax;
+          d = `M${(direita ? a.right : a.left) - base.left} ${y}H${(direita ? b.left : b.right) - base.left}`;
+        }
+        return h("svg:path", { class: `fio ${tipo}`, d, "marker-end": `url(#${id}${tipo})` });
+      });
+      desenho.replaceChildren(h("svg:defs", {}, ponta("vivo"), ponta("opcao")), ...fios);
+    }
+    new ResizeObserver(ligar).observe(el);
+    return { el, caixas, definir(fn) { pares = fn; ligar(); } };
+  }
+
+  // ----- organograma 1: caminho por pessoa (abre um nível a cada toque) -----
+  const caminho = { pessoa: null, grupo: null, fluxo: null };
+  function passosDoFluxo(f) {
+    const peca = (rotulo, texto, cls) => h("div", { class: `peca ${texto && texto !== "—" ? "" : "vazia"}` }, h("span", { class: "rot" }, rotulo), h("span", { class: cls || "" }, texto || "—"));
+    const elo = () => h("span", { class: "elo", "aria-hidden": "true" });
+    const itens = f.passos.map((p, i) => {
+      const cab = h("button", { class: "passo", type: "button", "aria-expanded": "false" }, h("span", { class: "n" }, i + 1), h("span", {}, p[0]));
+      const li = h("li", {}, cab, h("div", { class: "cadeia" }, peca("No código", p[1], "mono small"), elo(), peca("No servidor", p[2]), elo(), peca("Onde o dado fica", p[3])));
+      cab.addEventListener("click", () => abrir(li, !li.classList.contains("aberto")));
+      return li;
+    });
+    const proximo = h("button", { class: "sm", type: "button" }, "Abrir o próximo passo");
+    const tudo = h("button", { class: "sec sm", type: "button" }, "Abrir todos");
+    function abrir(li, sim) {
+      li.classList.toggle("aberto", sim);
+      li.firstChild.setAttribute("aria-expanded", sim);
+      const abertos = itens.filter((x) => x.classList.contains("aberto")).length;
+      proximo.disabled = abertos === itens.length;
+      tudo.textContent = abertos === itens.length ? "Fechar todos" : "Abrir todos";
+    }
+    proximo.addEventListener("click", () => {
+      const li = itens.find((x) => !x.classList.contains("aberto"));
+      if (li) { abrir(li, true); li.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+    });
+    tudo.addEventListener("click", () => { const sim = itens.some((x) => !x.classList.contains("aberto")); for (const li of itens) abrir(li, sim); });
+    return h("div", { class: "cartao percurso" },
+      h("div", { class: "cab-cartao" }, h("div", {}, h("h2", {}, f.nome), h("span", { class: "muted small" }, `${f.quem} · ${f.passos.length} passos`)), h("div", { class: "acoes" }, proximo, tudo)),
+      h("p", { class: "muted small" }, "Toque num passo para ver o código, o servidor e onde o dado fica."),
+      h("ol", { class: "passos" }, itens));
+  }
+  function orgCaminho(d) {
+    const m = d.mapa, fluxos = new Map(m.fluxos.map((f) => [f.nome, f]));
+    const trilha = h("nav", { class: "trilha", "aria-label": "Caminho aberto" });
+    const tela = palco("arvore"), abaixo = h("div", {});
+    const no = (titulo, sub, ativo, fn) => h("button", { class: `no ${ativo ? "ativo" : ""}`, type: "button", "aria-expanded": ativo ? "true" : "false", on: { click: fn } },
+      h("b", {}, titulo), sub ? h("span", { class: "det" }, sub) : null);
+    function desenhar(rolar) {
+      const c = m.caminhos.find((x) => x.quem === caminho.pessoa);
+      const g = c && (c.grupos.find((x) => x[0] === caminho.grupo) || (c.grupos.length === 1 ? c.grupos[0] : null));
+      const f = g && g[1].includes(caminho.fluxo) ? fluxos.get(caminho.fluxo) : null;
+      const ir = (pessoa, grupo, fluxo) => { Object.assign(caminho, { pessoa, grupo, fluxo }); desenhar(true); };
+      const raiz = h("button", { class: "no raiz", type: "button", on: { click: () => ir(null, null, null) } }, h("b", {}, "VTG"), h("span", { class: "det" }, "Toque em quem usa"));
+      const niveis = [[raiz]], ativos = [raiz];
+      const nivel = (lista, escolhido) => { niveis.push(lista); ativos.push(escolhido >= 0 ? lista[escolhido] : null); };
+      nivel(m.caminhos.map((x) => no(x.quem, `usa: ${x.usa}`, x === c, () => ir(x === c ? null : x.quem, null, null))), m.caminhos.indexOf(c));
+      if (c) nivel(c.grupos.map((x) => no(x[0], `${x[1].length} ${x[1].length === 1 ? "fluxo" : "fluxos"}`, x === g, () => ir(c.quem, x === g && c.grupos.length > 1 ? null : x[0], null))), c.grupos.indexOf(g));
+      if (g) nivel(g[1].filter((n) => fluxos.has(n)).map((n) => no(n, `${fluxos.get(n).passos.length} passos`, n === f?.nome, () => ir(c.quem, g[0], n === f?.nome ? null : n))), g[1].indexOf(f?.nome));
+      tela.caixas.replaceChildren(...niveis.map((lista) => h("div", { class: "nivel" }, lista)));
+      tela.definir(() => niveis.slice(1).flatMap((lista, i) => (ativos[i] ? lista.map((filho) => [ativos[i], filho, filho === ativos[i + 1] ? "vivo" : "opcao"]) : [])));
+      const migalha = (texto, fn) => h("button", { class: "migalha", type: "button", on: { click: fn } }, texto);
+      trilha.replaceChildren();
+      juntar(trilha, [migalha("VTG", () => ir(null, null, null)),
+        c ? [" › ", migalha(c.quem, () => ir(c.quem, null, null))] : null,
+        g ? [" › ", migalha(g[0], () => ir(c.quem, g[0], null))] : null,
+        f ? [" › ", h("b", {}, f.nome)] : null]);
+      abaixo.replaceChildren();
+      if (f) abaixo.append(passosDoFluxo(f));
+      // leva os olhos ao que acabou de abrir
+      if (rolar && tela.el.isConnected) (f ? abaixo : tela.caixas.lastChild).scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+    desenhar(false);
+    return [trilha, tela.el, abaixo];
+  }
+
+  // ----- organograma 2: peças do sistema (tocar numa caixa acende o que ela alcança) -----
+  let trilhaPecas = [];
+  const camadas = (m, bloco) => m.organograma.map((c, i) => [
+    i ? h("div", { class: "seta" }, h("span", {}, "↓ ", c.via || "")) : null,
+    h("div", { class: "camada" }, h("div", { class: "nome-camada" }, c.camada), h("div", { class: "blocos" }, c.blocos.map((x) => bloco(x, i)))),
+  ]);
+  function orgPecas(d) {
+    const m = d.mapa, ligacoes = m.conexoes, porNome = new Map();
+    const tela = palco("pecas"), detalhe = h("aside", { class: "cartao detalhe", "aria-live": "polite" });
+    const vizinhos = (n) => [...new Set(ligacoes.filter((x) => x[0] === n || x[1] === n).map((x) => (x[0] === n ? x[1] : x[0])))];
+    const aresta = (a, b) => ligacoes.find((x) => (x[0] === a && x[1] === b) || (x[0] === b && x[1] === a));
+    // tocar numa caixa ligada à última segue o caminho; numa do caminho, volta até ela; em outra, recomeça
+    function tocar(nome) {
+      const i = trilhaPecas.indexOf(nome);
+      if (i >= 0) trilhaPecas = trilhaPecas.slice(0, i === trilhaPecas.length - 1 ? i : i + 1);
+      else if (trilhaPecas.length && vizinhos(trilhaPecas.at(-1)).includes(nome)) trilhaPecas = [...trilhaPecas, nome];
+      else trilhaPecas = [nome];
+      mostrar();
+    }
+    function mostrar() {
+      const ultimo = trilhaPecas.at(-1);
+      const seguintes = ultimo ? vizinhos(ultimo).filter((n) => !trilhaPecas.includes(n)) : [];
+      for (const [nome, b] of porNome) {
+        const noCaminho = trilhaPecas.includes(nome), perto = seguintes.includes(nome);
+        b.classList.toggle("ativo", noCaminho);
+        b.classList.toggle("perto", perto);
+        b.classList.toggle("apagado", !!ultimo && !noCaminho && !perto);
+        b.setAttribute("aria-pressed", noCaminho);
+      }
+      const seta = (a, b, tipo) => { const x = aresta(a, b); return [porNome.get(x[0]), porNome.get(x[1]), tipo]; };
+      tela.definir(() => [...trilhaPecas.slice(1).map((n, i) => seta(trilhaPecas[i], n, "vivo")), ...seguintes.map((n) => seta(ultimo, n, "opcao"))]);
+      detalhe.replaceChildren();
+      juntar(detalhe, !ultimo ? [h("h2", {}, "Siga o caminho"), h("p", { class: "muted" }, "Toque numa caixa para ver com quem ela fala. Depois toque numa das caixas acesas para continuar.")] : [
+        h("div", { class: "cab-cartao" }, h("h2", {}, trilhaPecas.join(" → ")), h("button", { class: "sec sm", type: "button", on: { click: () => { trilhaPecas = []; mostrar(); } } }, "Recomeçar")),
+        trilhaPecas.slice(1).map((n, i) => { const x = aresta(trilhaPecas[i], n); return h("div", { class: "salto" }, h("b", {}, `${x[0]} → ${x[1]}`), h("span", { class: "det" }, `Como se identifica: ${x[2]}`), h("span", { class: "det" }, `O que passa: ${x[3]}`)); }),
+        seguintes.length ? [h("h3", {}, `Ligado a ${ultimo}`), seguintes.map((n) => { const x = aresta(ultimo, n); return h("button", { class: "vizinho", type: "button", on: { click: () => tocar(n) } }, h("b", {}, n), h("span", { class: "det" }, `${x[2]} · ${x[3]}`)); })]
+          : h("p", { class: "muted small" }, `O caminho termina em ${ultimo}.`),
+      ]);
+    }
+    tela.caixas.replaceChildren();
+    juntar(tela.caixas, camadas(m, (x, camada) => {
+      const b = h("button", { class: "bloco", type: "button", "data-camada": camada, on: { click: () => tocar(x[0]) } }, h("b", {}, x[0]), h("span", { class: "det" }, x[1]));
+      porNome.set(x[0], b);
+      return b;
+    }));
+    trilhaPecas = trilhaPecas.filter((n) => porNome.has(n));
+    mostrar();
+    return h("div", { class: "com-detalhe" }, tela.el, detalhe);
+  }
+
+  let vistaOrg = "caminho";
+  function abaOrganograma(d, imprimindo) {
     const m = d.mapa, u = d.uso, L = d.limites;
+    let desenho;
+    // no papel (e se o servidor ainda não mandar os caminhos) vai o desenho parado, por camadas
+    if (imprimindo || !m.caminhos || !m.conexoes) desenho = h("div", { class: "org" }, camadas(m, (x) => h("div", { class: "bloco" }, h("b", {}, x[0]), h("span", { class: "det" }, x[1]))));
+    else {
+      const alvo = h("div", {}), chaves = h("div", { class: "abas vistas" });
+      const trocar = () => {
+        chaves.replaceChildren(...[["caminho", "Caminho por pessoa"], ["pecas", "Peças do sistema"]].map(([k, t]) =>
+          h("button", { class: k === vistaOrg ? "ativo" : "", type: "button", on: { click: () => { vistaOrg = k; trocar(); } } }, t)));
+        alvo.replaceChildren();
+        juntar(alvo, [vistaOrg === "caminho" ? orgCaminho(d) : orgPecas(d)]);
+      };
+      trocar();
+      desenho = [chaves, alvo];
+    }
     return [
       nota(m.resumo),
-      h("div", { class: "org" }, m.organograma.map((c, i) => [
-        i ? h("div", { class: "seta" }, "↓ ", c.via || "") : null,
-        h("div", { class: "camada" }, h("div", { class: "nome-camada" }, c.camada),
-          h("div", { class: "blocos" }, c.blocos.map((x) => h("div", { class: "bloco" }, h("b", {}, x[0]), h("span", { class: "det" }, x[1]))))),
-      ])),
-      secao("Quem fala com quem"),
-      tabela(colunas(["De", "Para", "Como se identifica", "O que passa"]), m.ligacoes),
-      secao("Tecnologia"),
-      tabela(colunas(["Camada", "Tecnologia", "Detalhe", "No código"]), m.tecnologia),
-      secao("Capacidade usada agora"),
-      h("div", { class: "kpis" },
-        kpi("Banco de dados", `${decimal(u.banco_mb)} MB`, `de ${num(L.banco_mb)} MB grátis`, u.banco_mb > L.banco_mb * 0.8),
-        kpi("Arquivos", `${decimal(u.arquivos_mb)} MB`, `de ${num(L.arquivos_mb)} MB grátis`, u.arquivos_mb > L.arquivos_mb * 0.8),
-        kpi("Contas ativas em 30 dias", u.ativos_30d, `de ${num(L.ativos_mes)} grátis`, u.ativos_30d > L.ativos_mes * 0.8)),
-      secao("Para o engenheiro começar"),
-      tabela(colunas(["Assunto", "Onde olhar"]), m.comecar),
+      desenho,
+      secao("Mais detalhes"),
+      dobra("Quem fala com quem", `${m.ligacoes.length} ligações`, tabela(colunas(["De", "Para", "Como se identifica", "O que passa"]), m.ligacoes)),
+      dobra("Tecnologia", `${m.tecnologia.length} itens`, tabela(colunas(["Camada", "Tecnologia", "Detalhe", "No código"]), m.tecnologia)),
+      dobra("Capacidade usada agora", `banco ${decimal(u.banco_mb)} MB, arquivos ${decimal(u.arquivos_mb)} MB`,
+        h("div", { class: "kpis dentro" },
+          kpi("Banco de dados", `${decimal(u.banco_mb)} MB`, `de ${num(L.banco_mb)} MB grátis`, u.banco_mb > L.banco_mb * 0.8),
+          kpi("Arquivos", `${decimal(u.arquivos_mb)} MB`, `de ${num(L.arquivos_mb)} MB grátis`, u.arquivos_mb > L.arquivos_mb * 0.8),
+          kpi("Contas ativas em 30 dias", u.ativos_30d, `de ${num(L.ativos_mes)} grátis`, u.ativos_30d > L.ativos_mes * 0.8))),
+      dobra("Para o engenheiro começar", `${m.comecar.length} assuntos`, tabela(colunas(["Assunto", "Onde olhar"]), m.comecar)),
     ];
   }
 
   function abaPassos(d) {
     const m = d.mapa;
+    const lista = h("div", {}, m.fluxos.map((f) => h("details", { class: "fluxo" },
+      h("summary", {}, h("b", {}, f.nome), h("span", { class: "muted small" }, ` · ${f.quem} · ${f.passos.length} passos`)),
+      tabela([["#", (p) => p[0]], ["O que acontece", (p) => txtCel(p[1])], ["Código", (p) => h("div", { class: "texto mono small" }, p[2] || "—")],
+        ["Servidor", (p) => txtCel(p[3])], ["Dados", (p) => txtCel(p[4])]], f.passos.map((p, i) => [i + 1, ...p])))));
     return [
       nota("Cada fluxo mostra o que acontece, o arquivo do código, o que é chamado no servidor e onde o dado fica. Toque no nome para abrir."),
-      ...m.fluxos.map((f) => h("details", { class: "fluxo" },
-        h("summary", {}, h("b", {}, f.nome), h("span", { class: "muted small" }, ` · ${f.quem} · ${f.passos.length} passos`)),
-        tabela([["#", (p) => p[0]], ["O que acontece", (p) => txtCel(p[1])], ["Código", (p) => h("div", { class: "texto mono small" }, p[2] || "—")],
-          ["Servidor", (p) => txtCel(p[3])], ["Dados", (p) => txtCel(p[4])]], f.passos.map((p, i) => [i + 1, ...p])))),
+      h("div", { class: "ferramentas nao-imprime" }, abrirTodos(lista)),
+      lista,
       secao("Rotinas automáticas"),
       tabela(colunas(["Rotina", "Onde roda", "Quando", "Código"]), m.rotinas),
     ];
@@ -902,34 +1234,45 @@
 
   function abaBanco(d) {
     const b = d.banco;
+    const tabelaDoBanco = (t) => h("details", { class: "fluxo tab-banco", "data-busca": `${t.nome} ${t.colunas}`.toLowerCase() },
+      h("summary", {}, h("b", { class: "mono" }, t.nome), h("span", { class: "muted small" }, ` · ${num(t.linhas)} linha${t.linhas === 1 ? "" : "s"} `),
+        pill(t.rls ? "RLS ligado" : "RLS desligado", t.rls ? "ok" : "bad"),
+        t.visitante ? pill("Visitante alcança", "bad") : null,
+        t.logado ? pill("Usuário com sessão alcança", "azul") : pill("Só o servidor")),
+      h("dl", { class: "par corpo" },
+        h("dt", {}, "Colunas"), h("dd", { class: "mono small" }, t.colunas),
+        h("dt", {}, "Visitante"), h("dd", {}, t.visitante || "nada"),
+        h("dt", {}, "Usuário com sessão"), h("dd", {}, t.logado || "nada (só o servidor)"),
+        h("dt", {}, "Regras de acesso"), h("dd", {}, t.regras.length ? t.regras.map((r) => h("span", { class: "det" }, h("b", {}, `${r.nome} (${r.comando}): `), r.condicao)) : "nenhuma: acesso direto fechado")));
+    const lista = h("div", {}, b.tabelas.map(tabelaDoBanco));
+    const busca = h("input", { type: "search", placeholder: "Procurar tabela ou coluna", "aria-label": "Procurar tabela ou coluna", autocomplete: "off" });
+    const achados = h("span", { class: "muted small" });
+    busca.addEventListener("input", () => {
+      const q = busca.value.trim().toLowerCase();
+      let n = 0;
+      for (const x of lista.children) { const tem = !q || x.dataset.busca.includes(q); x.hidden = !tem; if (tem) n++; }
+      achados.textContent = q ? `${n} de ${b.tabelas.length}` : "";
+    });
     return [
       nota(`Lido do próprio banco em ${dt(b.lido_em)} (Postgres ${b.versao}). Aparecem nomes, regras e contagens, nunca o conteúdo.`),
       h("div", { class: "kpis" },
         kpi("Tabelas", b.tabelas.length), kpi("Funções", b.funcoes.length), kpi("Pastas de arquivos", b.pastas.length),
         kpi("Contas com login", b.contas.com_login), kpi("Contas anônimas", b.contas.anonimas, "sessão sem cadastro")),
       secao("Tabelas"),
-      tabela([
-        ["Tabela", (t) => h("div", { class: "texto" }, h("b", {}, t.nome), h("span", { class: "det" }, t.colunas))],
-        ["Linhas", (t) => num(t.linhas)],
-        ["RLS", (t) => pill(t.rls ? "Ligado" : "Desligado", t.rls ? "ok" : "bad")],
-        ["Visitante", (t) => t.visitante || "nada"],
-        ["Usuário com sessão", (t) => t.logado || "nada (só o servidor)"],
-        ["Regras de acesso", (t) => h("div", { class: "texto" }, t.regras.length ? t.regras.map((r) => h("span", { class: "det" }, h("b", {}, `${r.nome} (${r.comando}): `), r.condicao)) : "nenhuma: acesso direto fechado")],
-      ], b.tabelas),
-      secao("Funções do banco"),
-      tabela([
+      h("div", { class: "ferramentas nao-imprime" }, busca, abrirTodos(lista), achados),
+      lista,
+      secao("Mais do banco"),
+      dobra("Funções do banco", `${b.funcoes.length}`, tabela([
         ["Função", (f) => h("div", { class: "texto" }, h("b", {}, f.nome), h("span", { class: "det mono" }, `(${f.parametros})`))],
         ["Tipo", (f) => (f.gatilho ? "gatilho" : "chamada")],
         ["Poder do dono", (f) => (f.com_poder_do_dono ? pill("Sim", "warn") : "não")],
         ["Quem chama", (f) => (f.gatilho ? "o próprio banco" : quemChama(f))],
-      ], b.funcoes),
-      secao("Gatilhos"),
-      tabela([["Gatilho", (g) => h("b", {}, g.nome)], ["Tabela", (g) => g.tabela], ["Executa", (g) => g.funcao]], b.gatilhos),
-      secao("Pastas de arquivos"),
-      tabela([
+      ], b.funcoes)),
+      dobra("Gatilhos", `${b.gatilhos.length}`, tabela([["Gatilho", (g) => h("b", {}, g.nome)], ["Tabela", (g) => g.tabela], ["Executa", (g) => g.funcao]], b.gatilhos)),
+      dobra("Pastas de arquivos", `${b.pastas.length}`, tabela([
         ["Pasta", (p) => h("b", {}, p.nome)], ["Acesso", (p) => pill(p.publica ? "Pública" : "Privada", p.publica ? "warn" : "ok")],
         ["Limite por arquivo", (p) => tamanho(p.limite_bytes)], ["Tipos aceitos", (p) => txtCel(p.tipos ? p.tipos.join(", ") : "qualquer")], ["Arquivos", (p) => num(p.arquivos)],
-      ], b.pastas),
+      ], b.pastas)),
       nota(`Regras das pastas: ${b.regras_arquivos.map((r) => `${r.nome} (${r.comando})`).join(", ")}.`),
       nota(`Extensões do Postgres: ${b.extensoes.join(", ")}.`),
     ];
@@ -938,36 +1281,46 @@
   function abaSeguranca(d) {
     const s = d.mapa.seguranca, ordem = { alta: 0, media: 1, baixa: 2 };
     const riscos = [...s.riscos].sort((a, b) => ordem[a.severidade] - ordem[b.severidade]);
+    const cartaoRisco = (r) => h("article", { class: `risco ${r.severidade}` },
+      h("div", { class: "cab-risco" }, pill(...nivelRisco[r.severidade]), h("span", { class: "muted small" }, r.situacao)),
+      h("h3", {}, r.tema),
+      h("p", {}, r.cenario),
+      h("p", { class: "o-que-fazer" }, h("b", {}, "O que fazer: "), r.recomendacao),
+      h("p", { class: "muted small mono" }, r.onde));
+    const grade = h("div", { class: "riscos" }), chaves = h("div", { class: "abas vistas nao-imprime" });
+    let so = null;
+    const mostrar = () => {
+      chaves.replaceChildren(...[null, ...Object.keys(ordem)].map((k) => h("button", { class: k === so ? "ativo" : "", type: "button", on: { click: () => { so = k; mostrar(); } } },
+        k ? `${nivelRisco[k][0]} (${riscos.filter((r) => r.severidade === k).length})` : `Todos (${riscos.length})`)));
+      const lista = riscos.filter((r) => !so || r.severidade === so);
+      grade.replaceChildren(...(lista.length ? lista.map(cartaoRisco) : [h("p", { class: "muted" }, "Nenhum risco nesta gravidade.")]));
+    };
+    mostrar();
     return [
       nota(s.alcance),
       secao("Riscos e recomendações"),
-      tabela([
-        ["Gravidade", (r) => [pill(...nivelRisco[r.severidade]), h("span", { class: "det" }, r.situacao)]],
-        ["Risco", (r) => h("div", { class: "texto" }, h("b", {}, r.tema), h("span", { class: "det" }, r.cenario))],
-        ["Recomendação", (r) => txtCel(r.recomendacao)],
-        ["Onde", (r) => h("div", { class: "texto mono small" }, r.onde)],
-      ], riscos),
-      secao("Proteções que existem"),
-      tabela(colunas(["Tema", "Como está protegido", "Onde"]), s.protecoes),
+      chaves,
+      grade,
       secao("Conferências no banco, agora"),
       tabela([
         ["Conferência", (l) => txtCel(l[0])], ["Quantos", (l) => (l[3] === "ok" ? pill(l[1], "ok") : pill(l[1], nivelRisco[l[3]][1]))],
         ["Quais", (l) => h("div", { class: "texto small" }, l[2])],
       ], alertasDoBanco(d.banco)),
-      secao("Dados guardados no iPhone"),
-      tabela(colunas(["Dado", "Onde fica", "Proteção"]), d.mapa.aparelho),
-      secao("Permissões que o app pede"),
-      tabela(colunas(["Permissão", "Para quê"]), d.mapa.permissoes),
+      secao("O que já protege"),
+      dobra("Proteções que existem", `${s.protecoes.length}`, tabela(colunas(["Tema", "Como está protegido", "Onde"]), s.protecoes)),
+      dobra("Dados guardados no iPhone", `${d.mapa.aparelho.length}`, tabela(colunas(["Dado", "Onde fica", "Proteção"]), d.mapa.aparelho)),
+      dobra("Permissões que o app pede", `${d.mapa.permissoes.length}`, tabela(colunas(["Permissão", "Para quê"]), d.mapa.permissoes)),
     ];
   }
 
   function abaDependencias(d) {
+    const linha = (rotulo, texto) => [h("dt", {}, rotulo), h("dd", {}, texto || "—")];
     return [
       nota(`Lista conferida em ${d.atualizado}.`),
-      ...d.dependencias.map((g) => h("div", {}, h("h3", {}, g.grupo), tabela([
-        ["Nome", (i) => [h("b", {}, i[0]), i[4] ? h("span", { class: "det texto" }, i[4]) : null]],
-        ["Para que serve", (i) => txtCel(i[1])], ["Onde", (i) => txtCel(i[2])], ["Se faltar", (i) => txtCel(i[3])],
-      ], g.itens))),
+      ...d.dependencias.map((g) => h("section", {}, h("h3", { class: "grupo" }, `${g.grupo} (${g.itens.length})`),
+        h("div", { class: "deps" }, g.itens.map((i) => h("article", { class: "dep" },
+          h("b", {}, i[0]), i[4] ? h("span", { class: "det" }, i[4]) : null,
+          h("dl", {}, linha("Para que serve", i[1]), linha("Onde", i[2]), linha("Se faltar", i[3]))))))),
     ];
   }
 
@@ -982,6 +1335,8 @@
     out.push(`Documento interno e confidencial: descreve proteções e pontos fracos. Mapa revisado em ${m.atualizado}; banco lido em ${dt(b.lido_em)}.`, "", m.resumo, "");
     t(2, "Organograma");
     out.push(...m.organograma.flatMap((c) => [`**${c.camada}**${c.via ? ` (chega por: ${c.via})` : ""}`, "", ...c.blocos.map((x) => `- ${x[0]}: ${x[1]}`), ""]));
+    if (m.caminhos) { t(2, "Caminho de cada pessoa"); out.push(tab(["Quem", "Usa", "Assunto", "Fluxos"], m.caminhos.flatMap((c) => c.grupos.map((g) => [c.quem, c.usa, g[0], g[1].join("; ")])))); }
+    if (m.conexoes) { t(2, "Ligações entre as peças"); out.push(tab(["De", "Para", "Como se identifica", "O que passa"], m.conexoes)); }
     t(2, "Quem fala com quem"); out.push(tab(["De", "Para", "Como se identifica", "O que passa"], m.ligacoes));
     t(2, "Tecnologia"); out.push(tab(["Camada", "Tecnologia", "Detalhe", "No código"], m.tecnologia));
     t(2, "Para começar"); out.push(tab(["Assunto", "Onde olhar"], m.comecar));
@@ -1026,14 +1381,15 @@
     let aba = ABAS_INFRA.some((x) => x[0] === param("aba")) ? param("aba") : "organograma";
     const corpo = h("div", {}), abas = h("div", { class: "abas nao-imprime" });
     function desenhar() {
-      abas.replaceChildren(...ABAS_INFRA.map(([k, t]) => h("button", { class: k === aba ? "ativo" : "", type: "button", on: { click: () => { aba = k; desenhar(); } } }, t)));
+      const quantos = { passos: d.mapa.fluxos.length, banco: d.banco.tabelas.length, seguranca: d.mapa.seguranca.riscos.length, dependencias: d.dependencias.reduce((n, g) => n + g.itens.length, 0) };
+      abas.replaceChildren(...ABAS_INFRA.map(([k, t]) => h("button", { class: k === aba ? "ativo" : "", type: "button", on: { click: () => { aba = k; desenhar(); } } }, quantos[k] ? `${t} (${quantos[k]})` : t)));
       corpo.replaceChildren();
       juntar(corpo, ABAS_INFRA.find((x) => x[0] === aba)[2](d));
     }
     // imprimir leva todas as abas, com os fluxos abertos; depois volta à aba em que estava
     function imprimir() {
       corpo.replaceChildren();
-      juntar(corpo, ABAS_INFRA.map(([, t, fn]) => [h("h1", { class: "parte" }, t), fn(d)]));
+      juntar(corpo, ABAS_INFRA.map(([, t, fn]) => [h("h1", { class: "parte" }, t), fn(d, true)]));
       for (const x of corpo.querySelectorAll("details")) x.open = true;
       addEventListener("afterprint", desenhar, { once: true });
       window.print();
