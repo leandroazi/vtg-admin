@@ -116,6 +116,7 @@
     nivel_invalido: "Nível inválido.",
     chave_invalida: "Chave desconhecida.",
     valor_invalido: "Valor inválido.",
+    data_invalida: "Data inválida.",
     link_falhou: "Não foi possível gerar o link agora.",
     falha_banco: "Erro no banco de dados.",
     falha_auth: "Erro no serviço de contas.",
@@ -321,7 +322,7 @@
 
   // ---------- estrutura e rotas ----------
   const MENU = [
-    ["painel", "Painel", 1], ["uso", "Uso e consultas", 1], ["financeiro", "Assinaturas", 1], ["usuarios", "Usuários", 1], ["despachantes", "Despachantes", 1], ["vinculos", "Vínculos e pacotes", 1],
+    ["painel", "Painel", 1], ["uso", "Uso e consultas", 1], ["financeiro", "Assinaturas", 1], ["custos", "Custos e infraestrutura", 3], ["usuarios", "Usuários", 1], ["despachantes", "Despachantes", 1], ["vinculos", "Vínculos e pacotes", 1],
     ["wvtg", "W-VTG", 1], ["config", "Configurações", 1], ["admins", "Administradores", 3], ["auditoria", "Auditoria", 3],
   ];
   const TELAS = {};
@@ -748,6 +749,103 @@
         });
         return h("div", { class: "chave" }, cx, h("label", { class: "t", for: `k-${i.chave}` }, h("b", {}, i.chave), h("br"), i.descricao, h("br"), h("span", { class: "muted small" }, `Atualizada em ${dt(i.atualizado_em)}`)));
       })));
+  });
+
+  // ---------- custos e infraestrutura ----------
+  const PERIODO = { mensal: "por mês", anual: "por ano", uso: "por uso", unico: "uma vez", gratis: "grátis" };
+  const dinheiro = (cent, moeda = "BRL") => (cent / 100).toLocaleString("pt-BR", { style: "currency", currency: moeda });
+  const diaBR = (iso) => (iso ? String(iso).slice(0, 10).split("-").reverse().join("/") : "—");
+  const decimal = (n) => Number(n || 0).toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+  // "41,99", "1.234,50" ou "41.99" viram centavos; vazio = não informado; texto que não é número = undefined
+  function paraCentavos(texto) {
+    let s = String(texto || "").replace(/(US\$|R\$|\s)/g, "");
+    if (!s) return null;
+    if (s.includes(",")) s = s.replace(/\./g, "").replace(",", ".");
+    else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, "");
+    return /^\d+(\.\d{1,2})?$/.test(s) ? Math.round(Number(s) * 100) : undefined;
+  }
+  function formCusto(item, aoSalvar) {
+    const v = item || { periodo: "mensal", situacao: "atual", moeda: "BRL" };
+    const entrada = (valor, max, extra = {}) => h("input", { maxlength: String(max), value: valor || "", autocomplete: "off", ...extra });
+    const escolha = (opcoes, atual) => h("select", {}, opcoes.map(([k, t]) => h("option", { value: k, selected: k === atual }, t)));
+    const nome = entrada(v.nome, 100, { required: true }), fornecedor = entrada(v.fornecedor, 80);
+    const valor = entrada(v.valor_centavos == null ? "" : (v.valor_centavos / 100).toFixed(2).replace(".", ","), 16, { inputmode: "decimal", placeholder: "vazio = não informado" });
+    const moeda = escolha([["BRL", "Reais (R$)"], ["USD", "Dólares (US$)"]], v.moeda);
+    const periodo = escolha(Object.entries(PERIODO), v.periodo);
+    const situacao = escolha([["atual", "Custo de hoje"], ["previsto", "Previsto (ainda não pago)"]], v.situacao);
+    const vencimento = entrada(v.vencimento, 10, { type: "date" });
+    const preco = entrada(v.preco, 200), fonte = entrada(v.fonte, 400), observacao = entrada(v.observacao, 500);
+    const confirmado = h("input", { type: "checkbox", checked: !!v.confirmado, id: "custo-ok" });
+    const aviso1 = h("div", {});
+    const ok = h("button", { type: "submit" }, "Salvar");
+    const f = h("form", {}, h("div", { class: "linha2" }, campo("Item", nome), campo("Fornecedor", fornecedor)),
+      h("div", { class: "linha2" }, campo("Valor", valor), campo("Moeda", moeda)),
+      h("div", { class: "linha2" }, campo("Cobrança", periodo), campo("Situação", situacao)),
+      h("div", { class: "linha2" }, campo("Vence ou renova em", vencimento), campo("Como é cobrado", preco)),
+      campo("De onde saiu o valor", fonte), campo("Observação", observacao),
+      h("div", { class: "chave marca" }, confirmado, h("label", { class: "t", for: "custo-ok" }, "Valor confirmado (conferi no recibo ou no fornecedor)")),
+      aviso1, h("div", { class: "rod" }, ok));
+    const j = janela(item ? "Editar custo" : "Adicionar custo", f);
+    f.addEventListener("submit", async (ev) => {
+      ev.preventDefault(); aviso1.replaceChildren();
+      const cent = paraCentavos(valor.value);
+      if (cent === undefined) { aviso1.append(h("div", { class: "msg err" }, "Valor inválido. Use, por exemplo, 41,99.")); return; }
+      ok.disabled = true;
+      try {
+        await api("custo_salvar", { id: item?.id, nome: nome.value, fornecedor: fornecedor.value, valor_centavos: cent, moeda: moeda.value, periodo: periodo.value,
+          situacao: situacao.value, vencimento: vencimento.value, preco: preco.value, fonte: fonte.value, observacao: observacao.value, confirmado: confirmado.checked });
+        j.fechar(); aviso("Custo salvo."); aoSalvar();
+      } catch (e) { aviso1.append(h("div", { class: "msg err" }, textoErro(e))); ok.disabled = false; if (e.codigo === "nao_autorizado") erro(e); }
+    });
+    nome.focus();
+  }
+  function tabelaCustos(linhas, recarregar) {
+    return tabela([
+      ["Item", (x) => [h("b", {}, x.nome), h("span", { class: "det" }, x.fornecedor)]],
+      ["Valor", (x) => x.periodo === "gratis" ? pill("Grátis", "ok")
+        : x.valor_centavos == null ? [pill("Não informado", "warn"), h("span", { class: "det" }, PERIODO[x.periodo])]
+          : [h("b", { class: "quantia" }, dinheiro(x.valor_centavos, x.moeda)), h("span", { class: "det" }, PERIODO[x.periodo])]],
+      ["Como é cobrado", (x) => h("div", { class: "texto" }, x.preco, x.observacao ? h("span", { class: "det" }, x.observacao) : null)],
+      ["Vence", (x) => diaBR(x.vencimento)],
+      ["Fonte", (x) => h("div", { class: "texto" }, pill(x.confirmado ? "Confirmado" : "A confirmar", x.confirmado ? "ok" : "warn"), h("span", { class: "det" }, x.fonte || "—"))],
+      ["", (x) => h("div", { class: "acoes" }, botao("Editar", "sec sm", async () => formCusto(x, recarregar)), botao("Excluir", "bad sm", async () => {
+        if (!(await confirmar("Excluir custo", `Excluir "${x.nome}" da lista?`, "Excluir", true))) return;
+        await api("custo_excluir", { id: x.id }); aviso("Custo excluído."); recarregar();
+      }))],
+    ], linhas);
+  }
+  TELAS.custos = (c) => com(c, async () => {
+    const r = await api("infra_listar");
+    if (!c.isConnected) return;
+    $("#sub").textContent = "O que o app custa hoje, de onde saiu cada valor e do que ele depende.";
+    const recarregar = () => TELAS.custos(c);
+    const atuais = r.custos.filter((x) => x.situacao === "atual"), previstos = r.custos.filter((x) => x.situacao === "previsto");
+    const porAno = { BRL: 0, USD: 0 };
+    for (const x of atuais) if (x.valor_centavos != null && (x.periodo === "mensal" || x.periodo === "anual")) porAno[x.moeda] += x.valor_centavos * (x.periodo === "mensal" ? 12 : 1);
+    const semValor = atuais.filter((x) => x.valor_centavos == null && x.periodo !== "gratis").length;
+    const u = r.uso, L = r.limites;
+    const gastoPlacas = (n) => dinheiro(n * L.placa_basica_centavos);
+    c.replaceChildren(
+      h("div", { class: "kpis" },
+        kpi("Fixo em reais, por mês", dinheiro(Math.round(porAno.BRL / 12)), `${dinheiro(porAno.BRL)} por ano`),
+        kpi("Fixo em dólar, por mês", dinheiro(Math.round(porAno.USD / 12), "USD"), `${dinheiro(porAno.USD, "USD")} por ano`),
+        kpi("Itens sem valor", semValor, semValor ? "o total ainda está incompleto" : "todos preenchidos", semValor > 0),
+        kpi("Placas pagas no mês", u.basicas_mes, `cerca de ${gastoPlacas(u.basicas_mes)} · ${num(u.basicas_total)} desde ${diaBR(u.desde)}`),
+        kpi("Completas e laudos no mês", u.completas_mes + u.laudos_mes, `ao todo: ${num(u.completas_total)} completa${u.completas_total === 1 ? "" : "s"} e ${num(u.laudos_total)} laudo${u.laudos_total === 1 ? "" : "s"}`),
+        kpi("Banco de dados", `${decimal(u.banco_mb)} MB`, `de ${num(L.banco_mb)} MB grátis`, u.banco_mb > L.banco_mb * 0.8),
+        kpi("Arquivos", `${decimal(u.arquivos_mb)} MB`, `de ${num(L.arquivos_mb)} MB grátis`, u.arquivos_mb > L.arquivos_mb * 0.8),
+        kpi("Contas ativas em 30 dias", u.ativos_30d, `de ${num(L.ativos_mes)} grátis`, u.ativos_30d > L.ativos_mes * 0.8)),
+      h("div", { class: "secao" }, h("h2", {}, "Custos de hoje"), botao("Adicionar custo", "sm", async () => formCusto(null, recarregar))),
+      tabelaCustos(atuais, recarregar),
+      h("div", { class: "secao" }, h("h2", {}, "Previstos (ainda não pagos)")),
+      tabelaCustos(previstos, recarregar),
+      h("div", { class: "secao" }, h("h2", {}, "Dependências"), h("span", { class: "muted small" }, `Lista conferida em ${r.atualizado}`)),
+      ...r.dependencias.map((g) => h("div", {}, h("h3", {}, g.grupo), tabela([
+        ["Nome", (i) => [h("b", {}, i[0]), i[4] ? h("span", { class: "det texto" }, i[4]) : null]],
+        ["Para que serve", (i) => h("div", { class: "texto" }, i[1])],
+        ["Onde", (i) => h("div", { class: "texto" }, i[2])],
+        ["Se faltar", (i) => h("div", { class: "texto" }, i[3])],
+      ], g.itens))));
   });
 
   // ---------- administradores ----------

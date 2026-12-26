@@ -106,3 +106,10 @@ td .acoes { display:flex; gap:6px; flex-wrap:wrap; }
   .barra.uso { grid-template-columns:1fr auto; } .barra.uso progress { grid-column:1 / -1; order:3; }
 }
 .kv { margin:10px 0; }
+/* custos e infraestrutura */
+.det { display:block; color:var(--muted); font-size:13px; font-weight:400; }
+.texto { max-width:320px; min-width:170px; word-break:break-word; }
+.quantia { white-space:nowrap; }
+.secao { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin:22px 0 10px; }
+.secao h2 { margin:0; }
+.chave.marca { border-top:0; padding-bottom:0; } .chave.marca label { margin:0; }
