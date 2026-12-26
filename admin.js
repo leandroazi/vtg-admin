@@ -94,6 +94,10 @@
     muitas_chamadas: "Muitas ações em pouco tempo. Aguarde um minuto.",
     origem_nao_permitida: "Este endereço não está autorizado a usar o painel.",
     nao_em_si_mesmo: "Esta ação não pode ser feita na sua própria conta.",
+    dias_invalidos: "Informe de 1 a 365 dias.",
+    conta_sem_login: "Só dá para conceder dias a uma conta com login.",
+    ja_tem_perfil_pago: "Esta conta já tem perfil pago.",
+    prazo_longo: "O prazo passaria de dois anos. Conceda menos dias.",
     proibido_para_este_alvo: "Você não pode agir sobre esta conta (nível igual ou maior que o seu).",
     ultimo_dono: "É preciso manter ao menos um dono ativo.",
     auditoria_falhou: "Não foi possível gravar o registro de auditoria, então nada foi feito.",
@@ -489,7 +493,7 @@
         if (!lista.isConnected) return;
         lista.replaceChildren(
           tabela([
-            ["Nome", (u) => [nomeConta(u), h("br"), u.banido ? pill("Bloqueada", "bad") : null, u.master ? pill("Master", "warn") : null, (u.papeis || []).map((p) => pill(p, "azul"))]],
+            ["Nome", (u) => [nomeConta(u), h("br"), u.banido ? pill("Bloqueada", "bad") : null, u.master ? pill("Master", "warn") : null, u.concedido_ate ? pill(`Premium: ${diasQueRestam(u.concedido_ate)} d`, "prata") : null, (u.papeis || []).map((p) => pill(p, "azul"))]],
             ["E-mail", (u) => u.email || h("span", { class: "muted" }, u.anonimo ? "sem login" : "—")],
             ["Telefone", (u) => u.telefone || "—"], ["Criada", (u) => dt(u.criado_em)], ["Último acesso", (u) => dt(u.ultimo_acesso)],
           ], r.itens, (u) => detalheUsuario(u.id, carregar)),
@@ -503,16 +507,74 @@
     carregar();
   };
 
+  // dias de Premium concedidos: o plano da conta e o formulário
+  const UM_DIA = 86400000;
+  const diasQueRestam = (ate) => Math.max(1, Math.ceil((new Date(ate).getTime() - Date.now()) / UM_DIA));
+  function planoDaConta(d) {
+    const agora = Date.now(), vale = (iso) => !!iso && new Date(iso).getTime() > agora;
+    const assinante = d.assinatura?.ambiente === "producao" && vale(d.assinatura.validade);
+    const concedido = vale(d.concedido?.ate) ? d.concedido : null;
+    const testeAte = new Date(new Date(d.conta.criado_em).getTime() + 7 * UM_DIA).toISOString();
+    const adm = !!d.admin?.ativo;
+    const texto = adm ? "Administrador, sem limites"
+      : d.master ? "Master, sem limites"
+      : assinante ? `Assinante até ${dt(d.assinatura.validade)}`
+      : concedido ? [pill(`Premium concedido: restam ${diasQueRestam(concedido.ate)} dia(s)`, "prata"), h("div", { class: "small muted" }, `Até ${dt(concedido.ate)} · última concessão: ${concedido.dias} dia(s) em ${dt(concedido.concedido_em)}`)]
+      : d.conta.anonimo ? "Grátis (sem login)"
+      : vale(testeAte) ? `Teste de 7 dias até ${dt(testeAte)}` : "Grátis";
+    return { texto, concedido, pago: adm || d.master || assinante };
+  }
+
+  function formDias(id, nome, aoSalvar) {
+    const dias = h("input", { type: "number", min: "1", max: "365", step: "1", required: true, value: "30", inputmode: "numeric" });
+    const atalhos = h("div", { class: "atalhos" }, [7, 15, 30, 90].map((n) => h("button", { class: "sec sm", type: "button", on: { click: () => { dias.value = String(n); } } }, `${n} dias`)));
+    const aviso1 = h("div", {});
+    const ok = h("button", { type: "submit" }, "Conceder");
+    const f = h("form", {}, campo("Dias de uso com as funções do plano pago", dias), atalhos,
+      h("p", { class: "muted small" }, "Os dias se somam ao que a conta já tem (teste ou dias concedidos antes). O app mostra a coroa prata, o aviso e quantos dias restam."), aviso1, h("div", { class: "rod" }, ok));
+    const j = janela(`Dias de uso · ${nome}`, f);
+    f.addEventListener("submit", async (ev) => {
+      ev.preventDefault(); ok.disabled = true; aviso1.replaceChildren();
+      try {
+        const r = await api("usuario_conceder_dias", { id, dias: Number(dias.value) });
+        j.fechar(); aviso(`Concedidos ${r.dias} dia(s). Acesso até ${dt(r.ate)}.`); aoSalvar();
+      } catch (e) { aviso1.append(h("div", { class: "msg err" }, textoErro(e))); ok.disabled = false; if (e.codigo === "nao_autorizado") erro(e); }
+    });
+    dias.focus();
+  }
+
+  // tornar uma conta administradora, direto da tela dela
+  function formAdm(id, nome, aoSalvar) {
+    const nivel = h("select", {}, ["leitura", "admin", "dono"].map((n) => h("option", { value: n, selected: n === "admin" }, NIVEL_TXT[n])));
+    const nomeAdm = h("input", { maxlength: "80", autocomplete: "off", value: nome });
+    const aviso1 = h("div", {});
+    const ok = h("button", { type: "submit" }, "Tornar ADM");
+    const f = h("form", {}, campo("Nome", nomeAdm), campo("Nível no painel", nivel),
+      h("p", { class: "muted small" }, "Em qualquer nível a conta ganha o Modo ADM no app e usa todas as funções sem limite. O nível diz o que ela pode fazer no painel, que pede e-mail, senha e o código do autenticador: conta que só entra com a Apple usa o Modo ADM no app, sem o painel."),
+      aviso1, h("div", { class: "rod" }, ok));
+    const j = janela(`Tornar administrador · ${nome}`, f);
+    f.addEventListener("submit", async (ev) => {
+      ev.preventDefault(); ok.disabled = true; aviso1.replaceChildren();
+      try {
+        await api("admin_adicionar", { id, nome: nomeAdm.value, nivel: nivel.value });
+        j.fechar(); aviso(`Agora é ${NIVEL_TXT[nivel.value]}.`); aoSalvar();
+      } catch (e) { aviso1.append(h("div", { class: "msg err" }, textoErro(e))); ok.disabled = false; if (e.codigo === "nao_autorizado") erro(e); }
+    });
+  }
+
   async function detalheUsuario(id, aoMudar) {
     let d;
     try { d = await api("usuario_detalhe", { id }); } catch (e) { return erro(e); }
     const cc = d.conta, p = d.perfil || {}, e = d.escritorio, nivel = NV[eu.nivel];
     const banido = cc.banido_ate && new Date(cc.banido_ate) > new Date();
+    const plano = planoDaConta(d);
+    const nome = nomeConta({ escritorio: e?.nome, nome_anunciante: p.nome_anunciante, nome_usuario: p.nome_usuario });
     const linhas = [
       ["Nome", [p.nome_anunciante, p.nome_usuario].filter(Boolean).join(" · ") || "—"], ["E-mail", cc.email || "sem login"],
       ["Entrada", cc.anonimo ? "sem login (anônima)" : (cc.provedores || []).join(", ") || "—"], ["Criada", dt(cc.criado_em)], ["Último acesso", dt(cc.ultimo_acesso)],
       ["Telefone", p.telefone || "—"], ["Instagram", p.instagram || "—"],
       ["Papéis", (d.papeis || []).length ? d.papeis.map((x) => pill(x, "azul")) : "—"],
+      ["Plano", plano.texto],
       ["Situação", [banido ? pill("Bloqueada", "bad") : pill("Ativa", "ok"), d.master ? pill("Master", "warn") : null, d.admin ? pill(`Administrador: ${NIVEL_TXT[d.admin.nivel]}${d.admin.ativo ? "" : " (inativo)"}`, "warn") : null]],
       ["Escritório", e ? `${e.nome} · ${[e.cidade, e.uf].filter(Boolean).join("/") || "—"} · ${e.verificado ? "verificado" : "não verificado"} · código ${e.codigo}` : "—"],
       ["Loja W-VTG", d.loja_wvtg ? `${d.loja_wvtg.nome} · ${d.loja_wvtg.anuncios} anúncio(s)` : "—"],
@@ -523,6 +585,11 @@
     const recarregar = async (j) => { j.fechar(); aoMudar?.(); detalheUsuario(id, aoMudar); };
     let jan;
     if (nivel >= 2 && id !== eu.id) {
+      if (!plano.pago && !cc.anonimo) botoes.push(botao("Adicionar dias de uso", "", () => formDias(id, nome, () => recarregar(jan))));
+      if (plano.concedido) botoes.push(botao("Retirar dias concedidos", "sec", async () => {
+        if (!(await confirmar("Retirar dias concedidos", "A conta perde os dias que ainda restam e volta ao plano que tinha.", "Retirar", true))) return;
+        await api("usuario_retirar_dias", { id }); aviso("Dias retirados."); recarregar(jan);
+      }));
       botoes.push(botao(banido ? "Desbloquear conta" : "Bloquear conta", banido ? "ok" : "bad", async () => {
         if (!(await confirmar(banido ? "Desbloquear conta" : "Bloquear conta", banido ? "A pessoa volta a poder entrar no app e no portal." : "A pessoa não consegue mais entrar com esta conta (o app deixa de funcionar para ela).", banido ? "Desbloquear" : "Bloquear", !banido))) return;
         await api("usuario_banir", { id, banir: !banido }); aviso(banido ? "Conta desbloqueada." : "Conta bloqueada."); recarregar(jan);
@@ -534,13 +601,20 @@
         }));
       }
     }
+    if (nivel >= 3 && !cc.anonimo && id !== eu.id) {
+      if (!d.admin) botoes.push(botao("Tornar ADM", "sec", () => formAdm(id, nome, () => recarregar(jan))));
+      else botoes.push(botao(d.admin.ativo ? "Retirar ADM" : "Reativar ADM", "sec", async () => {
+        if (!(await confirmar(d.admin.ativo ? "Retirar ADM" : "Reativar ADM", d.admin.ativo ? "A conta perde o Modo ADM no app e o acesso ao painel." : "A conta volta a ter o Modo ADM no app e o acesso ao painel.", d.admin.ativo ? "Retirar" : "Reativar", true))) return;
+        await api("admin_alterar", { id, ativo: !d.admin.ativo }); aviso("Atualizado."); recarregar(jan);
+      }));
+    }
     if (nivel >= 3 && !d.admin) {
       botoes.push(botao(d.master ? "Remover master" : "Tornar master", "sec", async () => {
         if (!(await confirmar(d.master ? "Remover master" : "Tornar master", d.master ? "A conta volta a ter os limites normais de uso." : "Contas master usam o app sem os limites normais de consulta. Use só para contas da equipe.", "Confirmar", true))) return;
         await api("master_definir", { id, master: !d.master }); aviso("Atualizado."); recarregar(jan);
       }));
     }
-    jan = janela(`Conta · ${nomeConta({ escritorio: e?.nome, nome_anunciante: p.nome_anunciante, nome_usuario: p.nome_usuario })}`, h("div", {},
+    jan = janela(`Conta · ${nome}`, h("div", {},
       h("dl", { class: "par" }, linhas.flatMap(([t, v]) => [h("dt", {}, t), h("dd", {}, v)])),
       vinc.length ? h("div", {}, h("h3", {}, "Vínculos"), vinc) : null, h("p", { class: "muted small mono" }, id)), { larga: true, botoes });
   }
@@ -1445,7 +1519,7 @@
   });
 
   // ---------- auditoria ----------
-  const ACOES_AUD = ["acesso_negado", "usuario_banir", "usuario_link_acesso", "usuarios_listar", "usuario_detalhe", "despachante_criar", "despachante_editar", "despachante_verificar", "despachante_regenerar_codigo", "identidade_ver", "identidade_corrigir", "vinculo_revogar", "pacote_revogar", "anuncio_publicar", "anuncio_excluir", "denuncia_descartar", "config_definir", "admin_adicionar", "admin_alterar", "master_definir", "uso_detalhe", "consultas_listar", "assinantes_listar"];
+  const ACOES_AUD = ["acesso_negado", "usuario_banir", "usuario_conceder_dias", "usuario_retirar_dias", "usuario_link_acesso", "usuarios_listar", "usuario_detalhe", "despachante_criar", "despachante_editar", "despachante_verificar", "despachante_regenerar_codigo", "identidade_ver", "identidade_corrigir", "vinculo_revogar", "pacote_revogar", "anuncio_publicar", "anuncio_excluir", "denuncia_descartar", "config_definir", "admin_adicionar", "admin_alterar", "master_definir", "uso_detalhe", "consultas_listar", "assinantes_listar"];
   TELAS.auditoria = (c) => {
     let pagina = 0, acao = "";
     const corpo = h("div", {});

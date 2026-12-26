@@ -78,9 +78,11 @@ th, td { text-align:left; padding:10px 12px; border-top:1px solid var(--stroke);
 th { color:var(--muted); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.04em; border-top:0; white-space:nowrap; }
 tr.clicavel { cursor:pointer; } tr.clicavel:hover td { background:#ffffff08; }
 td .acoes { display:flex; gap:6px; flex-wrap:wrap; }
+.atalhos { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
 .vazio { padding:26px; text-align:center; color:var(--muted); }
 .pill { display:inline-block; padding:1px 9px; border-radius:999px; font-size:12px; font-weight:600; background:var(--card2); border:1px solid var(--stroke); margin:0 4px 2px 0; white-space:nowrap; }
 .pill.ok { color:#5fd7a1; border-color:#1e9e6288; } .pill.bad { color:#ff8d8d; border-color:#d6454588; } .pill.warn { color:#f0c36a; border-color:#d99a2b88; } .pill.azul { color:#7cc0ff; border-color:#008FFD88; }
+.pill.prata { color:#dfe6f0; border-color:#c0cad988; }
 .pag { display:flex; gap:10px; align-items:center; justify-content:flex-end; margin-top:10px; font-size:13px; color:var(--muted); }
 .json { max-width:340px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--muted); }
 
@@ -248,7 +250,7 @@ h3.grupo { margin:18px 0 8px; }
   .conteudo { max-width:none; padding:0; } .tabela { overflow:visible; }
   table { font-size:10px; } th { white-space:normal; } th, td { padding:4px 6px; }
   .texto, .texto.curto { min-width:0; max-width:none; }
-  .pill.ok, .pill.bad, .pill.warn, .pill.azul { color:#111; }
+  .pill.ok, .pill.bad, .pill.warn, .pill.azul, .pill.prata { color:#111; }
   tr, .bloco, .camada, .risco, .dep { break-inside:avoid; }
   .riscos, .deps { grid-template-columns:1fr 1fr; }
 }
