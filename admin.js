@@ -179,15 +179,18 @@
   const centavos = (n) => Number(n || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
   const abertas = [];
+  const fecharJanelas = () => { for (const fechar of [...abertas]) fechar(); };
   function janela(titulo, corpo, { larga = false, botoes = [] } = {}) {
     const antes = document.activeElement;
     const fundo = h("div", { class: "fundo" });
-    const fechar = () => { fundo.remove(); abertas.splice(abertas.indexOf(fechar), 1); antes?.focus?.(); };
+    const fechar = () => { if (!fundo.isConnected) return; fundo.remove(); abertas.splice(abertas.indexOf(fechar), 1); antes?.focus?.(); };
     const x = h("button", { class: "sec sm", type: "button", "aria-label": "Fechar", on: { click: fechar } }, "Fechar");
     const jan = h("div", { class: `janela ${larga ? "larga" : ""}`, role: "dialog", "aria-modal": "true" },
       h("div", { class: "cab" }, h("h1", {}, titulo), x), corpo, botoes.length ? h("div", { class: "rod" }, botoes) : null);
     fundo.append(jan);
     fundo.addEventListener("mousedown", (ev) => { if (ev.target === fundo) fechar(); });
+    // resposta que chega depois de a sessão cair não pode abrir nada por cima do login
+    if (!root.querySelector(".shell")) return { fechar, el: jan };
     document.body.append(fundo);
     abertas.push(fechar);
     x.focus();
@@ -205,6 +208,7 @@
           h("button", { class: perigo ? "bad" : "", type: "button", on: { click: () => { fim(true); j.fechar(); } } }, rotulo),
         ],
       });
+      if (!j.el.isConnected) return fim(false);
       new MutationObserver((_, o) => { if (!j.el.isConnected) { fim(false); o.disconnect(); } }).observe(document.body, { childList: true });
     });
   }
@@ -232,6 +236,7 @@
   // ---------- entrada: senha + segundo fator ----------
   let eu = null;
   function caixaCentral(...filhos) {
+    fecharJanelas(); // saiu do painel (sessão caiu, inatividade, segundo fator): janela com dado pessoal não fica por cima
     root.replaceChildren(h("div", { class: "centro" }, h("img", { class: "logo", src: "logo.png", alt: "VTG" }), h("div", { class: "caixa" }, filhos),
       h("p", { class: "rodape-pub" }, "Acesso restrito a administradores. Toda ação fica registrada com data, conta e endereço de rede.")));
   }
