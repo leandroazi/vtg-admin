@@ -322,7 +322,7 @@
 
   // ---------- estrutura e rotas ----------
   const MENU = [
-    ["painel", "Painel", 1], ["uso", "Uso e consultas", 1], ["financeiro", "Assinaturas", 1], ["custos", "Custos e infraestrutura", 3], ["usuarios", "Usuários", 1], ["despachantes", "Despachantes", 1], ["vinculos", "Vínculos e pacotes", 1],
+    ["painel", "Painel", 1], ["uso", "Uso e consultas", 1], ["financeiro", "Assinaturas", 1], ["custos", "Custos", 3], ["infra", "Infraestrutura", 3], ["usuarios", "Usuários", 1], ["despachantes", "Despachantes", 1], ["vinculos", "Vínculos e pacotes", 1],
     ["wvtg", "W-VTG", 1], ["config", "Configurações", 1], ["admins", "Administradores", 3], ["auditoria", "Auditoria", 3],
   ];
   const TELAS = {};
@@ -751,7 +751,7 @@
       })));
   });
 
-  // ---------- custos e infraestrutura ----------
+  // ---------- custos ----------
   const PERIODO = { mensal: "por mês", anual: "por ano", uso: "por uso", unico: "uma vez", gratis: "grátis" };
   const dinheiro = (cent, moeda = "BRL") => (cent / 100).toLocaleString("pt-BR", { style: "currency", currency: moeda });
   const diaBR = (iso) => (iso ? String(iso).slice(0, 10).split("-").reverse().join("/") : "—");
@@ -817,7 +817,7 @@
   TELAS.custos = (c) => com(c, async () => {
     const r = await api("infra_listar");
     if (!c.isConnected) return;
-    $("#sub").textContent = "O que o app custa hoje, de onde saiu cada valor e do que ele depende.";
+    $("#sub").textContent = "O que o app custa hoje e de onde saiu cada valor.";
     const recarregar = () => TELAS.custos(c);
     const atuais = r.custos.filter((x) => x.situacao === "atual"), previstos = r.custos.filter((x) => x.situacao === "previsto");
     const porAno = { BRL: 0, USD: 0 };
@@ -831,21 +831,218 @@
         kpi("Fixo em dólar, por mês", dinheiro(Math.round(porAno.USD / 12), "USD"), `${dinheiro(porAno.USD, "USD")} por ano`),
         kpi("Itens sem valor", semValor, semValor ? "o total ainda está incompleto" : "todos preenchidos", semValor > 0),
         kpi("Placas pagas no mês", u.basicas_mes, `cerca de ${gastoPlacas(u.basicas_mes)} · ${num(u.basicas_total)} desde ${diaBR(u.desde)}`),
-        kpi("Completas e laudos no mês", u.completas_mes + u.laudos_mes, `ao todo: ${num(u.completas_total)} completa${u.completas_total === 1 ? "" : "s"} e ${num(u.laudos_total)} laudo${u.laudos_total === 1 ? "" : "s"}`),
-        kpi("Banco de dados", `${decimal(u.banco_mb)} MB`, `de ${num(L.banco_mb)} MB grátis`, u.banco_mb > L.banco_mb * 0.8),
-        kpi("Arquivos", `${decimal(u.arquivos_mb)} MB`, `de ${num(L.arquivos_mb)} MB grátis`, u.arquivos_mb > L.arquivos_mb * 0.8),
-        kpi("Contas ativas em 30 dias", u.ativos_30d, `de ${num(L.ativos_mes)} grátis`, u.ativos_30d > L.ativos_mes * 0.8)),
+        kpi("Completas e laudos no mês", u.completas_mes + u.laudos_mes, `ao todo: ${num(u.completas_total)} completa${u.completas_total === 1 ? "" : "s"} e ${num(u.laudos_total)} laudo${u.laudos_total === 1 ? "" : "s"}`)),
       h("div", { class: "secao" }, h("h2", {}, "Custos de hoje"), botao("Adicionar custo", "sm", async () => formCusto(null, recarregar))),
       tabelaCustos(atuais, recarregar),
       h("div", { class: "secao" }, h("h2", {}, "Previstos (ainda não pagos)")),
-      tabelaCustos(previstos, recarregar),
-      h("div", { class: "secao" }, h("h2", {}, "Dependências"), h("span", { class: "muted small" }, `Lista conferida em ${r.atualizado}`)),
-      ...r.dependencias.map((g) => h("div", {}, h("h3", {}, g.grupo), tabela([
+      tabelaCustos(previstos, recarregar));
+  });
+
+  // ---------- infraestrutura (para análise técnica; todo o conteúdo vem do servidor) ----------
+  const nivelRisco = { alta: ["Alta", "bad"], media: ["Média", "warn"], baixa: ["Baixa", "azul"] };
+  const txtCel = (v) => h("div", { class: "texto" }, v || "—");
+  const secao = (titulo, ...extra) => h("div", { class: "secao" }, h("h2", {}, titulo), ...extra);
+  const nota = (t) => h("p", { class: "muted small" }, t);
+  const colunas = (nomes) => nomes.map((n, i) => [n, (l) => (i === 0 ? h("div", { class: "texto curto" }, h("b", {}, l[0])) : txtCel(l[i]))]);
+  const tamanho = (b) => (b == null ? "sem limite próprio" : `${decimal(b / 1048576)} MB`);
+  const quemChama = (f) => (f.visitante ? "Visitante sem login" : f.logado ? "Usuário com sessão" : "Só o servidor");
+
+  // conferências feitas sobre o banco como ele está agora
+  function alertasDoBanco(b) {
+    const nomes = (l) => l.map((x) => x.nome).join(", ");
+    const funcoes = b.funcoes.filter((f) => !f.gatilho);
+    const linha = (rotulo, lista, grave) => [rotulo, lista.length ? String(lista.length) : "0", lista.length ? nomes(lista) : "Nenhum", lista.length ? grave : "ok"];
+    return [
+      linha("Tabelas sem controle de acesso por linha (RLS)", b.tabelas.filter((t) => !t.rls), "alta"),
+      linha("Tabelas que visitante sem login alcança", b.tabelas.filter((t) => t.visitante), "alta"),
+      linha("Funções com poder do dono que visitante pode chamar", funcoes.filter((f) => f.com_poder_do_dono && f.visitante), "alta"),
+      linha("Funções sem caminho de busca fixo", b.funcoes.filter((f) => !f.caminho_fixo), "baixa"),
+      linha("Pastas de arquivos públicas (abrem por link, sem login)", b.pastas.filter((p) => p.publica), "media"),
+      linha("Pastas sem limite de tamanho por arquivo", b.pastas.filter((p) => p.limite_bytes == null), "media"),
+      linha("Pastas sem restrição de tipo de arquivo", b.pastas.filter((p) => !p.tipos), "baixa"),
+      linha("Funções com poder do dono chamadas por usuário com sessão (revisar cada uma)", funcoes.filter((f) => f.com_poder_do_dono && f.logado), "baixa"),
+    ];
+  }
+
+  function abaOrganograma(d) {
+    const m = d.mapa, u = d.uso, L = d.limites;
+    return [
+      nota(m.resumo),
+      h("div", { class: "org" }, m.organograma.map((c, i) => [
+        i ? h("div", { class: "seta" }, "↓ ", c.via || "") : null,
+        h("div", { class: "camada" }, h("div", { class: "nome-camada" }, c.camada),
+          h("div", { class: "blocos" }, c.blocos.map((x) => h("div", { class: "bloco" }, h("b", {}, x[0]), h("span", { class: "det" }, x[1]))))),
+      ])),
+      secao("Quem fala com quem"),
+      tabela(colunas(["De", "Para", "Como se identifica", "O que passa"]), m.ligacoes),
+      secao("Tecnologia"),
+      tabela(colunas(["Camada", "Tecnologia", "Detalhe", "No código"]), m.tecnologia),
+      secao("Capacidade usada agora"),
+      h("div", { class: "kpis" },
+        kpi("Banco de dados", `${decimal(u.banco_mb)} MB`, `de ${num(L.banco_mb)} MB grátis`, u.banco_mb > L.banco_mb * 0.8),
+        kpi("Arquivos", `${decimal(u.arquivos_mb)} MB`, `de ${num(L.arquivos_mb)} MB grátis`, u.arquivos_mb > L.arquivos_mb * 0.8),
+        kpi("Contas ativas em 30 dias", u.ativos_30d, `de ${num(L.ativos_mes)} grátis`, u.ativos_30d > L.ativos_mes * 0.8)),
+      secao("Para o engenheiro começar"),
+      tabela(colunas(["Assunto", "Onde olhar"]), m.comecar),
+    ];
+  }
+
+  function abaPassos(d) {
+    const m = d.mapa;
+    return [
+      nota("Cada fluxo mostra o que acontece, o arquivo do código, o que é chamado no servidor e onde o dado fica. Toque no nome para abrir."),
+      ...m.fluxos.map((f) => h("details", { class: "fluxo" },
+        h("summary", {}, h("b", {}, f.nome), h("span", { class: "muted small" }, ` · ${f.quem} · ${f.passos.length} passos`)),
+        tabela([["#", (p) => p[0]], ["O que acontece", (p) => txtCel(p[1])], ["Código", (p) => h("div", { class: "texto mono small" }, p[2] || "—")],
+          ["Servidor", (p) => txtCel(p[3])], ["Dados", (p) => txtCel(p[4])]], f.passos.map((p, i) => [i + 1, ...p])))),
+      secao("Rotinas automáticas"),
+      tabela(colunas(["Rotina", "Onde roda", "Quando", "Código"]), m.rotinas),
+    ];
+  }
+
+  function abaBanco(d) {
+    const b = d.banco;
+    return [
+      nota(`Lido do próprio banco em ${dt(b.lido_em)} (Postgres ${b.versao}). Aparecem nomes, regras e contagens, nunca o conteúdo.`),
+      h("div", { class: "kpis" },
+        kpi("Tabelas", b.tabelas.length), kpi("Funções", b.funcoes.length), kpi("Pastas de arquivos", b.pastas.length),
+        kpi("Contas com login", b.contas.com_login), kpi("Contas anônimas", b.contas.anonimas, "sessão sem cadastro")),
+      secao("Tabelas"),
+      tabela([
+        ["Tabela", (t) => h("div", { class: "texto" }, h("b", {}, t.nome), h("span", { class: "det" }, t.colunas))],
+        ["Linhas", (t) => num(t.linhas)],
+        ["RLS", (t) => pill(t.rls ? "Ligado" : "Desligado", t.rls ? "ok" : "bad")],
+        ["Visitante", (t) => t.visitante || "nada"],
+        ["Usuário com sessão", (t) => t.logado || "nada (só o servidor)"],
+        ["Regras de acesso", (t) => h("div", { class: "texto" }, t.regras.length ? t.regras.map((r) => h("span", { class: "det" }, h("b", {}, `${r.nome} (${r.comando}): `), r.condicao)) : "nenhuma: acesso direto fechado")],
+      ], b.tabelas),
+      secao("Funções do banco"),
+      tabela([
+        ["Função", (f) => h("div", { class: "texto" }, h("b", {}, f.nome), h("span", { class: "det mono" }, `(${f.parametros})`))],
+        ["Tipo", (f) => (f.gatilho ? "gatilho" : "chamada")],
+        ["Poder do dono", (f) => (f.com_poder_do_dono ? pill("Sim", "warn") : "não")],
+        ["Quem chama", (f) => (f.gatilho ? "o próprio banco" : quemChama(f))],
+      ], b.funcoes),
+      secao("Gatilhos"),
+      tabela([["Gatilho", (g) => h("b", {}, g.nome)], ["Tabela", (g) => g.tabela], ["Executa", (g) => g.funcao]], b.gatilhos),
+      secao("Pastas de arquivos"),
+      tabela([
+        ["Pasta", (p) => h("b", {}, p.nome)], ["Acesso", (p) => pill(p.publica ? "Pública" : "Privada", p.publica ? "warn" : "ok")],
+        ["Limite por arquivo", (p) => tamanho(p.limite_bytes)], ["Tipos aceitos", (p) => txtCel(p.tipos ? p.tipos.join(", ") : "qualquer")], ["Arquivos", (p) => num(p.arquivos)],
+      ], b.pastas),
+      nota(`Regras das pastas: ${b.regras_arquivos.map((r) => `${r.nome} (${r.comando})`).join(", ")}.`),
+      nota(`Extensões do Postgres: ${b.extensoes.join(", ")}.`),
+    ];
+  }
+
+  function abaSeguranca(d) {
+    const s = d.mapa.seguranca, ordem = { alta: 0, media: 1, baixa: 2 };
+    const riscos = [...s.riscos].sort((a, b) => ordem[a.severidade] - ordem[b.severidade]);
+    return [
+      nota(s.alcance),
+      secao("Riscos e recomendações"),
+      tabela([
+        ["Gravidade", (r) => [pill(...nivelRisco[r.severidade]), h("span", { class: "det" }, r.situacao)]],
+        ["Risco", (r) => h("div", { class: "texto" }, h("b", {}, r.tema), h("span", { class: "det" }, r.cenario))],
+        ["Recomendação", (r) => txtCel(r.recomendacao)],
+        ["Onde", (r) => h("div", { class: "texto mono small" }, r.onde)],
+      ], riscos),
+      secao("Proteções que existem"),
+      tabela(colunas(["Tema", "Como está protegido", "Onde"]), s.protecoes),
+      secao("Conferências no banco, agora"),
+      tabela([
+        ["Conferência", (l) => txtCel(l[0])], ["Quantos", (l) => (l[3] === "ok" ? pill(l[1], "ok") : pill(l[1], nivelRisco[l[3]][1]))],
+        ["Quais", (l) => h("div", { class: "texto small" }, l[2])],
+      ], alertasDoBanco(d.banco)),
+      secao("Dados guardados no iPhone"),
+      tabela(colunas(["Dado", "Onde fica", "Proteção"]), d.mapa.aparelho),
+      secao("Permissões que o app pede"),
+      tabela(colunas(["Permissão", "Para quê"]), d.mapa.permissoes),
+    ];
+  }
+
+  function abaDependencias(d) {
+    return [
+      nota(`Lista conferida em ${d.atualizado}.`),
+      ...d.dependencias.map((g) => h("div", {}, h("h3", {}, g.grupo), tabela([
         ["Nome", (i) => [h("b", {}, i[0]), i[4] ? h("span", { class: "det texto" }, i[4]) : null]],
-        ["Para que serve", (i) => h("div", { class: "texto" }, i[1])],
-        ["Onde", (i) => h("div", { class: "texto" }, i[2])],
-        ["Se faltar", (i) => h("div", { class: "texto" }, i[3])],
-      ], g.itens))));
+        ["Para que serve", (i) => txtCel(i[1])], ["Onde", (i) => txtCel(i[2])], ["Se faltar", (i) => txtCel(i[3])],
+      ], g.itens))),
+    ];
+  }
+
+  // o mesmo conteúdo em texto (Markdown), para entregar ao engenheiro sem dar acesso ao painel
+  function relatorio(d) {
+    const m = d.mapa, b = d.banco, s = m.seguranca;
+    const cel = (v) => String(v ?? "—").replace(/\s+/g, " ").replace(/\|/g, "\\|").trim() || "—";
+    const tab = (cab, linhas) => [`| ${cab.join(" | ")} |`, `|${cab.map(() => "---").join("|")}|`, ...linhas.map((l) => `| ${l.map(cel).join(" | ")} |`), ""].join("\n");
+    const out = [];
+    const t = (n, titulo) => out.push(`${"#".repeat(n)} ${titulo}`, "");
+    t(1, "VTG: infraestrutura, fluxos e segurança");
+    out.push(`Documento interno e confidencial: descreve proteções e pontos fracos. Mapa revisado em ${m.atualizado}; banco lido em ${dt(b.lido_em)}.`, "", m.resumo, "");
+    t(2, "Organograma");
+    out.push(...m.organograma.flatMap((c) => [`**${c.camada}**${c.via ? ` (chega por: ${c.via})` : ""}`, "", ...c.blocos.map((x) => `- ${x[0]}: ${x[1]}`), ""]));
+    t(2, "Quem fala com quem"); out.push(tab(["De", "Para", "Como se identifica", "O que passa"], m.ligacoes));
+    t(2, "Tecnologia"); out.push(tab(["Camada", "Tecnologia", "Detalhe", "No código"], m.tecnologia));
+    t(2, "Para começar"); out.push(tab(["Assunto", "Onde olhar"], m.comecar));
+    t(2, "Passo a passo");
+    for (const f of m.fluxos) { t(3, `${f.nome} (${f.quem})`); out.push(tab(["#", "O que acontece", "Código", "Servidor", "Dados"], f.passos.map((p, i) => [i + 1, ...p]))); }
+    t(2, "Rotinas automáticas"); out.push(tab(["Rotina", "Onde roda", "Quando", "Código"], m.rotinas));
+    t(2, "Segurança"); out.push(s.alcance, "");
+    t(3, "Riscos e recomendações");
+    out.push(tab(["Gravidade", "Situação", "Risco", "Cenário", "Recomendação", "Onde"],
+      [...s.riscos].sort((x, y) => ({ alta: 0, media: 1, baixa: 2 })[x.severidade] - ({ alta: 0, media: 1, baixa: 2 })[y.severidade])
+        .map((r) => [nivelRisco[r.severidade][0], r.situacao, r.tema, r.cenario, r.recomendacao, r.onde])));
+    t(3, "Proteções que existem"); out.push(tab(["Tema", "Como está protegido", "Onde"], s.protecoes));
+    t(3, "Conferências no banco"); out.push(tab(["Conferência", "Quantos", "Quais"], alertasDoBanco(b).map((l) => l.slice(0, 3))));
+    t(3, "Dados guardados no iPhone"); out.push(tab(["Dado", "Onde fica", "Proteção"], m.aparelho));
+    t(3, "Permissões"); out.push(tab(["Permissão", "Para quê"], m.permissoes));
+    t(2, `Banco de dados (Postgres ${b.versao})`);
+    out.push(`Contas com login: ${b.contas.com_login}. Contas anônimas: ${b.contas.anonimas}.`, "");
+    t(3, "Tabelas");
+    out.push(tab(["Tabela", "Colunas", "Linhas", "RLS", "Visitante", "Usuário com sessão", "Regras"],
+      b.tabelas.map((x) => [x.nome, x.colunas, x.linhas, x.rls ? "ligado" : "DESLIGADO", x.visitante || "nada", x.logado || "nada", x.regras.map((r) => `${r.nome} (${r.comando}): ${r.condicao}`).join("; ") || "nenhuma"])));
+    t(3, "Funções"); out.push(tab(["Função", "Parâmetros", "Poder do dono", "Quem chama"], b.funcoes.map((f) => [f.nome, f.parametros, f.com_poder_do_dono ? "sim" : "não", f.gatilho ? "gatilho" : quemChama(f)])));
+    t(3, "Gatilhos"); out.push(tab(["Gatilho", "Tabela", "Executa"], b.gatilhos.map((g) => [g.nome, g.tabela, g.funcao])));
+    t(3, "Pastas de arquivos"); out.push(tab(["Pasta", "Acesso", "Limite", "Tipos", "Arquivos"], b.pastas.map((p) => [p.nome, p.publica ? "pública" : "privada", tamanho(p.limite_bytes), p.tipos ? p.tipos.join(", ") : "qualquer", p.arquivos])));
+    out.push(`Regras das pastas: ${b.regras_arquivos.map((r) => `${r.nome} (${r.comando})`).join(", ")}.`, "", `Extensões: ${b.extensoes.join(", ")}.`, "");
+    t(2, "Dependências");
+    for (const g of d.dependencias) { t(3, g.grupo); out.push(tab(["Nome", "Para que serve", "Onde", "Se faltar", "Observação"], g.itens.map((i) => [i[0], i[1], i[2], i[3], i[4]]))); }
+    return out.join("\n");
+  }
+  function baixar(nome, texto) {
+    const url = URL.createObjectURL(new Blob([texto], { type: "text/markdown;charset=utf-8" }));
+    const a = h("a", { href: url, download: nome });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  const ABAS_INFRA = [["organograma", "Organograma", abaOrganograma], ["passos", "Passo a passo", abaPassos], ["banco", "Banco de dados", abaBanco], ["seguranca", "Segurança", abaSeguranca], ["dependencias", "Dependências", abaDependencias]];
+  TELAS.infra = (c) => com(c, async () => {
+    const [r, m] = await Promise.all([api("infra_listar"), api("mapa_listar")]);
+    if (!c.isConnected) return;
+    const d = { ...r, ...m };
+    $("#sub").textContent = "Como o app é montado, o que ele usa e como está protegido.";
+    let aba = ABAS_INFRA.some((x) => x[0] === param("aba")) ? param("aba") : "organograma";
+    const corpo = h("div", {}), abas = h("div", { class: "abas nao-imprime" });
+    function desenhar() {
+      abas.replaceChildren(...ABAS_INFRA.map(([k, t]) => h("button", { class: k === aba ? "ativo" : "", type: "button", on: { click: () => { aba = k; desenhar(); } } }, t)));
+      corpo.replaceChildren();
+      juntar(corpo, ABAS_INFRA.find((x) => x[0] === aba)[2](d));
+    }
+    // imprimir leva todas as abas, com os fluxos abertos; depois volta à aba em que estava
+    function imprimir() {
+      corpo.replaceChildren();
+      juntar(corpo, ABAS_INFRA.map(([, t, fn]) => [h("h1", { class: "parte" }, t), fn(d)]));
+      for (const x of corpo.querySelectorAll("details")) x.open = true;
+      addEventListener("afterprint", desenhar, { once: true });
+      window.print();
+    }
+    c.replaceChildren(h("div", { class: "ferramentas nao-imprime" },
+      botao("Baixar relatório", "sm", async () => baixar(`VTG-infraestrutura-${new Date().toLocaleDateString("en-CA", { timeZone: "America/Bahia" })}.md`, relatorio(d))),
+      botao("Imprimir ou salvar PDF", "sec sm", async () => imprimir()),
+      h("span", { class: "muted small" }, `Mapa revisado em ${d.mapa.atualizado}. Confidencial.`)), abas, corpo);
+    desenhar();
   });
 
   // ---------- administradores ----------

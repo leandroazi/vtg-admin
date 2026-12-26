@@ -106,10 +106,32 @@ td .acoes { display:flex; gap:6px; flex-wrap:wrap; }
   .barra.uso { grid-template-columns:1fr auto; } .barra.uso progress { grid-column:1 / -1; order:3; }
 }
 .kv { margin:10px 0; }
-/* custos e infraestrutura */
+/* custos */
 .det { display:block; color:var(--muted); font-size:13px; font-weight:400; }
 .texto { max-width:320px; min-width:170px; word-break:break-word; }
 .quantia { white-space:nowrap; }
 .secao { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin:22px 0 10px; }
 .secao h2 { margin:0; }
 .chave.marca { border-top:0; padding-bottom:0; } .chave.marca label { margin:0; }
+/* infraestrutura */
+.texto.curto { min-width:120px; max-width:220px; }
+.org { display:flex; flex-direction:column; gap:6px; margin-bottom:8px; }
+.camada { border:1px solid var(--stroke); border-radius:14px; padding:12px; background:var(--panel); }
+.nome-camada { color:var(--muted); font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.06em; margin-bottom:8px; }
+.blocos { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:10px; }
+.bloco { background:var(--card2); border:1px solid var(--stroke); border-radius:10px; padding:10px 12px; }
+.seta { text-align:center; color:var(--azul2); font-size:13px; }
+details.fluxo { border:1px solid var(--stroke); border-radius:14px; background:var(--panel); margin-bottom:8px; }
+details.fluxo summary { cursor:pointer; padding:12px 14px; }
+details.fluxo .tabela { border:0; border-top:1px solid var(--stroke); border-radius:0 0 14px 14px; }
+h1.parte { margin-top:24px; }
+@media print {
+  :root { --bg:#fff; --panel:#fff; --card:#fff; --card2:#f2f4f7; --stroke:#c9d1da; --txt:#111; --muted:#444; }
+  body { background:#fff; color:#111; font-size:11px; }
+  .shell { display:block; } .side, .nao-imprime, .topo button { display:none !important; }
+  .conteudo { max-width:none; padding:0; } .tabela { overflow:visible; }
+  table { font-size:10px; } th { white-space:normal; } th, td { padding:4px 6px; }
+  .texto, .texto.curto { min-width:0; max-width:none; }
+  .pill.ok, .pill.bad, .pill.warn, .pill.azul { color:#111; }
+  tr, .bloco, .camada { break-inside:avoid; }
+}
