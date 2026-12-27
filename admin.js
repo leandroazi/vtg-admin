@@ -251,7 +251,9 @@
     const email = h("input", { type: "email", name: "email", autocomplete: "username", required: true, maxlength: "254" });
     const senha = h("input", { type: "password", name: "senha", autocomplete: "current-password", required: true, maxlength: "200" });
     const entrar = h("button", { type: "submit" }, "Entrar");
-    const f = h("form", {}, h("h1", {}, "Administração VTG"), campo("E-mail", email), campo("Senha", senha), h("p", {}), entrar, aviso1);
+    const f = h("form", {}, h("h1", {}, "Administração VTG"), campo("E-mail", email), campo("Senha", senha), h("p", {}), entrar, aviso1,
+      // a troca de senha é feita no portal (mesma conta); lá a conta com autenticador também pede o código
+      h("p", { class: "small" }, h("a", { href: "https://www.vtgmotors.com.br/despachante/?recuperar" }, "Esqueci minha senha")));
     if (aviso0) aviso1.append(h("div", { class: "msg warn" }, aviso0));
     f.addEventListener("submit", async (ev) => {
       ev.preventDefault(); entrar.disabled = true; aviso1.replaceChildren();
