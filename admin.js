@@ -328,7 +328,7 @@
 
   // ---------- estrutura e rotas ----------
   const MENU = [
-    ["painel", "Painel", 1], ["uso", "Uso e consultas", 1], ["financeiro", "Assinaturas", 1], ["custos", "Custos", 3], ["infra", "Infraestrutura", 3], ["usuarios", "Usuários", 1], ["despachantes", "Despachantes", 1], ["vinculos", "Vínculos e pacotes", 1],
+    ["painel", "Painel", 1], ["uso", "Uso e consultas", 1], ["financeiro", "Assinaturas", 1], ["custos", "Custos", 3], ["infra", "Infraestrutura", 3], ["usuarios", "Usuários", 1], ["empresas", "Empresas (histórico)", 3], ["despachantes", "Despachantes", 1], ["vinculos", "Vínculos e pacotes", 1],
     ["wvtg", "W-VTG", 1], ["config", "Configurações", 1], ["admins", "Administradores", 3], ["auditoria", "Auditoria", 3],
   ];
   const TELAS = {};
@@ -660,6 +660,68 @@
             mostrarLink(await api("usuario_link_acesso", { id: l.usuario_id }), l.email);
           }) : null) : null],
       ], lista));
+  });
+
+  // ---------- empresas que consultam o histórico de proprietários ----------
+  const cnpjFmt = (v) => { const c = String(v || ""); return c.length === 14 ? `${c.slice(0, 2)}.${c.slice(2, 5)}.${c.slice(5, 8)}/${c.slice(8, 12)}-${c.slice(12)}` : c; };
+  const SIT_EMPRESA = { pendente: ["Em análise", "warn"], aprovada: ["Aprovada", "ok"], recusada: ["Recusada", "bad"], suspensa: ["Suspensa", "bad"] };
+  const SIT_CONSULTA = { reservado: "Sem desfecho", entregue: "Entregue", sem_registro: "Sem registro", sem_resposta: "Sem resposta", falha: "Falhou (não cobrada)" };
+  const FINALIDADE = { compra_venda: "Compra ou venda", transferencia: "Transferência", fraude: "Prevenção a fraude", judicial: "Processo" };
+  // planilha: campo que começa como fórmula é neutralizado (a razão social vem de fora)
+  const celulaCsv = (v) => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+  function baixarConsultas(consultas) {
+    const linhas = [["Data", "CNPJ", "Razão social", "Placa", "Finalidade", "Detalhe", "Situação", "Registros", "Identificador da consulta", "Custo (R$)"],
+      ...consultas.map((q) => [dt(q.criado_em), cnpjFmt(q.cnpj), q.razao_social, q.placa, FINALIDADE[q.finalidade] || q.finalidade, q.detalhe,
+        SIT_CONSULTA[q.situacao] || q.situacao, q.registros ?? "", q.consulta_uid ?? "", (q.custo_centavos / 100).toFixed(2).replace(".", ",")])];
+    const url = URL.createObjectURL(new Blob(["\ufeff" + linhas.map((l) => l.map(celulaCsv).join(";")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
+    const a = h("a", { href: url, download: "consultas-historico.csv" });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  function decidirEmpresa(l, situacao, aoSalvar) {
+    const nome = `${l.razao_social} (${cnpjFmt(l.cnpj)})`;
+    const motivo = h("input", { maxlength: "200", autocomplete: "off" });
+    const av = h("div", {});
+    const rotulo = { aprovada: "Aprovar", recusada: "Recusar", suspensa: "Suspender" }[situacao];
+    const ok = h("button", { type: "submit", class: situacao === "aprovada" ? "" : "bad" }, rotulo);
+    const f = h("form", {},
+      h("p", {}, situacao === "aprovada"
+        ? `${nome} passa a consultar o histórico de proprietários. Cada consulta é cobrada do seu saldo no fornecedor. Confira antes se o CNPJ é mesmo de quem usa a conta (${l.email || "sem e-mail"}).`
+        : `${nome} deixa de poder consultar.`),
+      situacao === "aprovada" ? null : campo("Motivo (a empresa vê este texto)", motivo), av, h("div", { class: "rod" }, ok));
+    const j = janela(`${rotulo} empresa`, f);
+    f.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      ok.disabled = true; av.replaceChildren();
+      try { await api("historico_decidir", { id: l.usuario_id, situacao, motivo: motivo.value }); j.fechar(); aviso("Cadastro atualizado."); aoSalvar(); }
+      catch (e) { av.append(h("div", { class: "msg err" }, textoErro(e))); ok.disabled = false; if (e.codigo === "nao_autorizado") erro(e); }
+    });
+  }
+  TELAS.empresas = (c) => com(c, async () => {
+    const d = await api("historico_listar");
+    const recarregar = () => TELAS.empresas(c);
+    const botao = (l, situacao, rotulo) => h("button", { class: "sec sm", type: "button", on: { click: () => decidirEmpresa(l, situacao, recarregar) } }, rotulo);
+    const pendentes = d.empresas.filter((e) => e.situacao === "pendente").length;
+    $("#sub").textContent = `${pendentes} em análise · ${d.mes.consultas} consulta(s) no mês, ${centavos(d.mes.custo_centavos / 100)} no fornecedor`;
+    c.replaceChildren(
+      cartao("Empresas cadastradas", tabela([
+        ["Empresa", (l) => h("div", {}, h("b", {}, l.razao_social), h("div", { class: "muted small mono" }, cnpjFmt(l.cnpj)), h("div", { class: "muted small" }, l.email || "sem e-mail"))],
+        ["Receita", (l) => (l.receita_situacao ? `${l.receita_situacao}${l.municipio ? ` · ${l.municipio}/${l.uf}` : ""}` : "Não conferida: verifique antes")],
+        ["Aceite e uso", (l) => h("div", {}, dt(l.aceito_em), h("div", { class: "muted small" }, `${num(l.consultas)} consulta(s)`))],
+        ["Situação", (l) => h("div", {}, pill(...SIT_EMPRESA[l.situacao]), h("div", { class: "rod" },
+          l.situacao === "aprovada" ? botao(l, "suspensa", "Suspender") : botao(l, "aprovada", l.situacao === "suspensa" ? "Reativar" : "Aprovar"),
+          l.situacao === "pendente" ? botao(l, "recusada", "Recusar") : null))],
+      ], d.empresas)),
+      cartao("Consultas (registro guardado por 5 anos)",
+        d.consultas.length ? h("button", { class: "sec sm", type: "button", on: { click: () => baixarConsultas(d.consultas) } }, "Baixar planilha") : null,
+        tabela([
+          ["Data", (q) => dt(q.criado_em)],
+          ["Empresa", (q) => q.razao_social],
+          ["Placa", (q) => h("span", { class: "mono" }, q.placa)],
+          ["Finalidade", (q) => FINALIDADE[q.finalidade] || q.finalidade],
+          ["Situação", (q) => SIT_CONSULTA[q.situacao] || q.situacao],
+          ["Custo", (q) => centavos(q.custo_centavos / 100)],
+        ], d.consultas)));
   });
 
   // Identificação do despachante (nome completo + CPF + aceite do termo): CPF inteiro só aqui, só admin/dono, e cada consulta vai para a auditoria.
