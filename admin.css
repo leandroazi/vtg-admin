@@ -78,6 +78,8 @@ th, td { text-align:left; padding:10px 12px; border-top:1px solid var(--stroke);
 th { color:var(--muted); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.04em; border-top:0; white-space:nowrap; }
 tr.clicavel { cursor:pointer; } tr.clicavel:hover td { background:#ffffff08; }
 td .acoes { display:flex; gap:6px; flex-wrap:wrap; }
+.tabela.densa th, .tabela.densa td { padding-left:8px; padding-right:8px; }
+.tabela.densa th { letter-spacing:0; }
 .atalhos { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
 .vazio { padding:26px; text-align:center; color:var(--muted); }
 .pill { display:inline-block; padding:1px 9px; border-radius:999px; font-size:12px; font-weight:600; background:var(--card2); border:1px solid var(--stroke); margin:0 4px 2px 0; white-space:nowrap; }

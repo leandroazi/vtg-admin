@@ -328,7 +328,7 @@
 
   // ---------- estrutura e rotas ----------
   const MENU = [
-    ["painel", "Painel", 1], ["uso", "Uso e consultas", 1], ["consultas", "Consultas por usuário", 2], ["financeiro", "Assinaturas", 1], ["custos", "Custos", 3], ["infra", "Infraestrutura", 3], ["usuarios", "Usuários", 1], ["empresas", "Empresas (histórico)", 3], ["despachantes", "Despachantes", 1], ["vinculos", "Vínculos e pacotes", 1],
+    ["painel", "Painel", 1], ["uso", "Uso e consultas", 1], ["consultas", "Consultas por usuário", 2], ["financeiro", "Assinaturas", 1], ["margem", "Margem de lucro", 3], ["custos", "Custos", 3], ["infra", "Infraestrutura", 3], ["usuarios", "Usuários", 1], ["empresas", "Empresas (histórico)", 3], ["despachantes", "Despachantes", 1], ["vinculos", "Vínculos e pacotes", 1],
     ["wvtg", "W-VTG", 1], ["config", "Configurações", 1], ["admins", "Administradores", 3], ["auditoria", "Auditoria", 3],
   ];
   const TELAS = {};
@@ -480,6 +480,114 @@
         ["Ambiente", (a) => a.ambiente === "producao" ? "App Store" : pill("teste", "warn")], ["Desde", (a) => dt(a.desde)],
       ], lista),
       h("p", { class: "muted small" }, `A assinatura entra aqui pelo comprovante assinado pela Apple, conferido no servidor. Os valores são estimativas: o que a Apple pagou de fato está no App Store Connect.${r.assinaturas_de_teste ? ` Há ${num(r.assinaturas_de_teste)} assinatura(s) de teste, fora da receita.` : ""}`));
+  });
+
+  // ---------- margem de lucro ----------
+  // Os custos vêm do servidor (só o dono); aqui fica apenas a conta.
+  const TAXAS_APPLE = [[0.26, "26% (padrão: 21% da loja + 5% do pagamento)"], [0.15, "15% (Small Business Program: 10% + 5%)"]];
+  const NOME_AVULSO = { laudo: ["laudo", "laudos"], historico: ["histórico", "históricos"], consulta: ["consulta", "consultas"] };
+  const contaDaMargem = (preco, custo, taxa) => {
+    const apple = preco * taxa, recebe = preco - apple, lucro = recebe - custo;
+    return { preco, apple, recebe, custo, lucro, margem: preco ? lucro / preco : 0 };
+  };
+  TELAS.margem = (c) => com(c, async () => {
+    const r = await api("margem_listar");
+    if (!c.isConnected) return;
+    $("#sub").textContent = "Quanto sobra de cada plano e compra avulsa, depois da Apple e dos fornecedores.";
+    let v = { ...r.valores };
+    const saida = h("div", {});
+    const valor = (cent) => dinheiro(Math.round(cent));
+    const sobra = (cent) => (Math.round(cent) < 0 ? pill(valor(cent), "bad") : h("b", {}, valor(cent)));
+    const pct = (x) => `${Math.round(x * 100)}%`;
+    const plano = (codigo) => r.planos.find((p) => p.codigo === codigo);
+    const custoPlano = (p, fracao = 1, consulta = v.consulta_centavos) =>
+      ((p.consultas || 0) * consulta + (p.laudos || 0) * v.laudo_centavos + (p.historicos || 0) * v.historico_centavos) * fracao;
+    const cotas = (p) => [["consulta", p.consultas], ["laudo", p.laudos], ["historico", p.historicos]].filter(([, n]) => n).map(([k, n]) => `${num(n)} ${NOME_AVULSO[k][n > 1 ? 1 : 0]}`).join(" · ");
+    const assinantes = (p) => r.assinantes.find((a) => a.codigo === p.codigo)?.assinantes ?? 0;
+
+    function desenhar() {
+      const completas = v.completa_centavos != null;
+      const linhas = r.planos.filter((p) => p.preco_centavos > 0).map((p) => ({
+        p,
+        tudo: contaDaMargem(p.preco_centavos, custoPlano(p), v.taxa_apple),
+        metade: contaDaMargem(p.preco_centavos, custoPlano(p, 0.5), v.taxa_apple),
+        completa: completas ? contaDaMargem(p.preco_centavos, custoPlano(p, 1, v.completa_centavos), v.taxa_apple) : null,
+      }));
+      const noVermelho = linhas.filter((l) => Math.round(l.tudo.lucro) < 0).map((l) => l.p.nome);
+      const estimado = linhas.reduce((t, l) => t + assinantes(l.p) * l.metade.lucro, 0);
+      const pagantes = linhas.reduce((t, l) => t + assinantes(l.p), 0);
+      const gratuito = plano("gratuito"), teste = plano("teste");
+      const gratisMes = gratuito ? Math.round((gratuito.consultas || 0) * 52 / 12) : 0;
+      const densa = (t) => { t.classList.add("densa"); return t; };
+      saida.replaceChildren();
+      juntar(saida, [
+        h("div", { class: "kpis" }, linhas.map((l) => kpi(`${l.p.nome} · ${valor(l.p.preco_centavos)} por mês`, valor(l.tudo.lucro),
+          `lucro usando a cota toda · usando metade: ${valor(l.metade.lucro)} · sem usar: ${valor(l.tudo.recebe)}`, Math.round(l.tudo.lucro) < 0))),
+        noVermelho.length ? h("div", { class: "msg warn" }, `Com a taxa de ${pct(v.taxa_apple)}, ${noVermelho.join(" e ")} ${noVermelho.length > 1 ? "dão" : "dá"} prejuízo se o assinante usar a cota toda.${v.taxa_apple > 0.15 ? " O Small Business Program da Apple (inscrição gratuita na sua conta de desenvolvedor) baixa a taxa para 15%." : ""}`) : null,
+        secao("Planos, por assinante no mês"),
+        densa(tabela([
+          ["Plano", (l) => h("div", { class: "texto curto" }, h("b", {}, l.p.nome), h("div", { class: "muted small" }, cotas(l.p)))],
+          ["Preço", (l) => valor(l.tudo.preco)], ["Apple", (l) => valor(l.tudo.apple)], ["Recebe", (l) => valor(l.tudo.recebe)],
+          ["Custo", (l) => valor(l.tudo.custo)], ["Lucro", (l) => sobra(l.tudo.lucro)], ["Margem", (l) => pct(l.tudo.margem)],
+          ["Na metade", (l) => sobra(l.metade.lucro)],
+          ...(completas ? [["Só completas", (l) => sobra(l.completa.lucro)]] : []),
+          ["Assin.", (l) => num(assinantes(l.p))],
+        ], linhas)),
+        nota(`Custo, lucro e margem contam a cota usada toda; "Na metade" é o lucro usando metade dela.${completas ? ' "Só completas" é o lucro se todas as consultas da cota forem completas.' : ""} "Assin." são os assinantes de hoje.`),
+        pagantes ? nota(`Lucro estimado no mês com os ${num(pagantes)} assinante(s) de hoje, usando metade da cota: ${valor(estimado)}.`) : null,
+        secao("Compras avulsas, por venda"),
+        tabela([
+          ["Compra", (a) => h("b", {}, `${a.item === "consulta" ? "+" : ""}${num(a.quantidade)} ${NOME_AVULSO[a.item]?.[a.quantidade > 1 ? 1 : 0] ?? a.item}`)],
+          ["Preço", (a) => valor(a.preco)], ["Apple", (a) => valor(a.apple)], ["Recebe", (a) => valor(a.recebe)],
+          ["Custo", (a) => valor(a.custo)], ["Lucro", (a) => sobra(a.lucro)], ["Margem", (a) => pct(a.margem)],
+        ], r.avulsos.map((a) => ({ ...a, ...contaDaMargem(a.preco_centavos, a.quantidade * (v[`${a.item}_centavos`] || 0), v.taxa_apple) }))),
+        secao("Quem não paga (só custo)"),
+        tabela([["Quem", (l) => h("b", {}, l[0])], ["Pode usar", (l) => l[1]], ["Custa até", (l) => l[2]]], [
+          gratuito ? ["Conta gratuita, por mês", `cerca de ${num(gratisMes)} consultas (${num(gratuito.consultas)} por semana)`, valor(gratisMes * v.consulta_centavos)] : null,
+          teste ? ["Teste de 7 dias, uma vez por conta", cotas(teste), valor(custoPlano(teste))] : null,
+        ].filter(Boolean)),
+      ]);
+    }
+
+    const entrada = (cent) => h("input", { inputmode: "decimal", autocomplete: "off", maxlength: "10", value: cent == null ? "" : (cent / 100).toFixed(2).replace(".", ",") });
+    const opcoes = TAXAS_APPLE.some(([k]) => k === v.taxa_apple) ? TAXAS_APPLE : [...TAXAS_APPLE, [v.taxa_apple, pct(v.taxa_apple)]];
+    const taxa = h("select", {}, opcoes.map(([k, t]) => h("option", { value: String(k), selected: k === v.taxa_apple }, t)));
+    const campos = { consulta_centavos: entrada(v.consulta_centavos), completa_centavos: entrada(v.completa_centavos), laudo_centavos: entrada(v.laudo_centavos), historico_centavos: entrada(v.historico_centavos) };
+    campos.completa_centavos.setAttribute("placeholder", "veja na API Placas");
+    const avisoForm = h("div", {});
+    const ler = () => {
+      const novo = { taxa_apple: Number(taxa.value) };
+      for (const [k, el] of Object.entries(campos)) {
+        const cent = paraCentavos(el.value);
+        if (cent === undefined || (cent === null && k !== "completa_centavos") || cent > 100000) return null;
+        novo[k] = cent;
+      }
+      return novo;
+    };
+    const recalcular = () => {
+      const novo = ler();
+      avisoForm.replaceChildren();
+      if (!novo) { avisoForm.append(h("div", { class: "msg err" }, "Valor inválido. Use, por exemplo, 6,25.")); return; }
+      v = novo;
+      desenhar();
+    };
+    for (const el of Object.values(campos)) el.addEventListener("input", recalcular);
+    taxa.addEventListener("change", recalcular);
+    const salvar = botao("Salvar valores", "sm", async () => {
+      const novo = ler();
+      if (!novo) return recalcular();
+      await api("margem_salvar", novo);
+      aviso("Valores salvos.");
+    });
+    const form = h("div", { class: "cartao" },
+      campo("Taxa da Apple", taxa),
+      h("div", { class: "linha2" }, campo("Consulta de placa (R$)", campos.consulta_centavos), campo("Consulta completa (R$)", campos.completa_centavos)),
+      h("div", { class: "linha2" }, campo("Laudo (R$)", campos.laudo_centavos), campo("Histórico de proprietários (R$)", campos.historico_centavos)),
+      avisoForm, h("p", {}, salvar),
+      nota("Conta: preço − taxa da Apple − custo dos fornecedores. Margem = lucro ÷ preço. Antes de impostos; os custos fixos estão em Custos e não entram aqui. Como a cota zera no dia 1º, quem assina no fim do mês pode usar duas cotas em poucos dias. Os 15% também valem para assinaturas depois do primeiro ano."));
+
+    desenhar();
+    c.replaceChildren(saida, secao("Valores usados na conta"), form);
   });
 
   // ---------- usuários ----------
@@ -1645,7 +1753,7 @@
   });
 
   // ---------- auditoria ----------
-  const ACOES_AUD = ["acesso_negado", "consultas_conta_listar", "consultas_conta_exportar", "usuario_banir", "usuario_conceder_dias", "usuario_retirar_dias", "usuario_link_acesso", "usuarios_listar", "usuario_detalhe", "despachante_criar", "despachante_editar", "despachante_verificar", "despachante_regenerar_codigo", "identidade_ver", "identidade_corrigir", "vinculo_revogar", "pacote_revogar", "anuncio_publicar", "anuncio_excluir", "denuncia_descartar", "config_definir", "admin_adicionar", "admin_alterar", "master_definir", "uso_detalhe", "consultas_listar", "assinantes_listar"];
+  const ACOES_AUD = ["acesso_negado", "consultas_conta_listar", "consultas_conta_exportar", "usuario_banir", "usuario_conceder_dias", "usuario_retirar_dias", "usuario_link_acesso", "usuarios_listar", "usuario_detalhe", "despachante_criar", "despachante_editar", "despachante_verificar", "despachante_regenerar_codigo", "identidade_ver", "identidade_corrigir", "vinculo_revogar", "pacote_revogar", "anuncio_publicar", "anuncio_excluir", "denuncia_descartar", "config_definir", "admin_adicionar", "admin_alterar", "master_definir", "uso_detalhe", "consultas_listar", "assinantes_listar", "margem_salvar"];
   TELAS.auditoria = (c) => {
     let pagina = 0, acao = "";
     const corpo = h("div", {});
