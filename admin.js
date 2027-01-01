@@ -328,7 +328,7 @@
 
   // ---------- estrutura e rotas ----------
   const MENU = [
-    ["painel", "Painel", 1], ["uso", "Uso e consultas", 1], ["financeiro", "Assinaturas", 1], ["custos", "Custos", 3], ["infra", "Infraestrutura", 3], ["usuarios", "Usuários", 1], ["empresas", "Empresas (histórico)", 3], ["despachantes", "Despachantes", 1], ["vinculos", "Vínculos e pacotes", 1],
+    ["painel", "Painel", 1], ["uso", "Uso e consultas", 1], ["consultas", "Consultas por usuário", 2], ["financeiro", "Assinaturas", 1], ["custos", "Custos", 3], ["infra", "Infraestrutura", 3], ["usuarios", "Usuários", 1], ["empresas", "Empresas (histórico)", 3], ["despachantes", "Despachantes", 1], ["vinculos", "Vínculos e pacotes", 1],
     ["wvtg", "W-VTG", 1], ["config", "Configurações", 1], ["admins", "Administradores", 3], ["auditoria", "Auditoria", 3],
   ];
   const TELAS = {};
@@ -452,14 +452,16 @@
   TELAS.financeiro = (c) => com(c, async () => {
     const [r, lista] = await Promise.all([api("financeiro_resumo"), api("assinantes_listar")]);
     if (!c.isConnected) return;
-    const bruta = r.assinantes * r.preco, liquida = bruta * (1 - r.taxa_apple), pagas = r.consultas_pagas_30d;
+    // r.preco só existe antes do SQL 53 (plano único)
+    const bruta = r.receita_centavos != null ? r.receita_centavos / 100 : r.assinantes * r.preco, liquida = bruta * (1 - r.taxa_apple), pagas = r.consultas_pagas_30d;
     const maxSemana = Math.max(1, ...r.cadastros_semana.map((s) => s.total));
     const maxPagas = Math.max(1, pagas.basica, pagas.completa, pagas.laudo);
     const agora = Date.now();
     c.replaceChildren(
       h("div", { class: "kpis" },
         kpi("Assinantes ativos", r.assinantes, `${num(r.vencidas)} vencida(s)`),
-        kpi("Receita mensal estimada", centavos(bruta), `${centavos(r.preco)} por assinante`),
+        kpi("Receita mensal estimada", centavos(bruta), r.por_plano ? r.por_plano.map((p) => `${num(p.assinantes)} ${p.nome}`).join(" · ") : `${centavos(r.preco)} por assinante`),
+        r.avulsos_30d_centavos != null ? kpi("Compras avulsas em 30 dias", centavos(r.avulsos_30d_centavos / 100), "laudos, históricos e consultas") : null,
         kpi("Depois da Apple", centavos(liquida), `comissão de ${Math.round(r.taxa_apple * 100)}%, antes de impostos`),
         kpi("Em teste agora", r.em_teste, `teste de ${r.dias_teste} dias`),
         kpi("Teste acaba em 3 dias", r.teste_acaba_3d, "hora de chamar", r.teste_acaba_3d > 0),
@@ -471,13 +473,13 @@
         h("div", { class: "cartao" }, h("h2", {}, "Custo: consultas pagas em 30 dias"),
           [["Placa", pagas.basica], ["Completa", pagas.completa], ["Laudo", pagas.laudo]].map(([t, n]) => h("div", { class: "barra" }, h("span", {}, t), h("progress", { max: maxPagas, value: n }), h("span", {}, num(n)))),
           h("p", { class: "muted small" }, "Multiplique pelo preço que o fornecedor cobra por consulta para achar o custo."))),
-      h("h2", {}, "Assinaturas informadas pelo app"),
+      h("h2", {}, "Assinaturas registradas"),
       tabela([
-        ["Conta", (a) => a.nome], ["Válida até", (a) => dt(a.validade)],
+        ["Conta", (a) => a.nome], ["Plano", (a) => a.plano || "—"], ["Válida até", (a) => dt(a.validade)],
         ["Situação", (a) => new Date(a.validade).getTime() > agora ? pill("Ativa", "ok") : pill("Vencida", "bad")],
         ["Ambiente", (a) => a.ambiente === "producao" ? "App Store" : pill("teste", "warn")], ["Desde", (a) => dt(a.desde)],
       ], lista),
-      h("p", { class: "muted small" }, `O app informa a assinatura quando é aberto (só na versão nova). Os valores são estimativas: o que a Apple pagou de fato está no App Store Connect.${r.assinaturas_de_teste ? ` Há ${num(r.assinaturas_de_teste)} assinatura(s) de teste, fora da receita.` : ""}`));
+      h("p", { class: "muted small" }, `A assinatura entra aqui pelo comprovante assinado pela Apple, conferido no servidor. Os valores são estimativas: o que a Apple pagou de fato está no App Store Connect.${r.assinaturas_de_teste ? ` Há ${num(r.assinaturas_de_teste)} assinatura(s) de teste, fora da receita.` : ""}`));
   });
 
   // ---------- usuários ----------
@@ -512,6 +514,7 @@
   // dias de Premium concedidos: o plano da conta e o formulário
   const UM_DIA = 86400000;
   const diasQueRestam = (ate) => Math.max(1, Math.ceil((new Date(ate).getTime() - Date.now()) / UM_DIA));
+  const PLANO_DO_PRODUTO = { "com.leandroazi.giro.essencial.mensal": "Essencial", "com.leandroazi.giro.premium.mensal": "Premium", "com.leandroazi.giro.platinum.mensal": "Platinum" };
   function planoDaConta(d) {
     const agora = Date.now(), vale = (iso) => !!iso && new Date(iso).getTime() > agora;
     const assinante = d.assinatura?.ambiente === "producao" && vale(d.assinatura.validade);
@@ -520,7 +523,7 @@
     const adm = !!d.admin?.ativo;
     const texto = adm ? "Administrador, sem limites"
       : d.master ? "Master, sem limites"
-      : assinante ? `Assinante até ${dt(d.assinatura.validade)}`
+      : assinante ? `Assinante ${PLANO_DO_PRODUTO[d.assinatura.produto] || ""} até ${dt(d.assinatura.validade)}`
       : concedido ? [pill(`Premium concedido: restam ${diasQueRestam(concedido.ate)} dia(s)`, "prata"), h("div", { class: "small muted" }, `Até ${dt(concedido.ate)} · última concessão: ${concedido.dias} dia(s) em ${dt(concedido.concedido_em)}`)]
       : d.conta.anonimo ? "Grátis (sem login)"
       : vale(testeAte) ? `Teste de 7 dias até ${dt(testeAte)}` : "Grátis";
@@ -586,6 +589,7 @@
     const botoes = [];
     const recarregar = async (j) => { j.fechar(); aoMudar?.(); detalheUsuario(id, aoMudar); };
     let jan;
+    if (nivel >= 2) botoes.push(botao("Ver consultas", "sec", () => { jan.fechar(); location.hash = `#/consultas?conta=${id}`; }));
     if (nivel >= 2 && id !== eu.id) {
       if (!plano.pago && !cc.anonimo) botoes.push(botao("Adicionar dias de uso", "", () => formDias(id, nome, () => recarregar(jan))));
       if (plano.concedido) botoes.push(botao("Retirar dias concedidos", "sec", async () => {
@@ -669,15 +673,73 @@
   const FINALIDADE = { compra_venda: "Compra ou venda", transferencia: "Transferência", fraude: "Prevenção a fraude", judicial: "Processo" };
   // planilha: campo que começa como fórmula é neutralizado (a razão social vem de fora)
   const celulaCsv = (v) => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+  function baixarCsv(arquivo, linhas) {
+    const url = URL.createObjectURL(new Blob(["\ufeff" + linhas.map((l) => l.map(celulaCsv).join(";")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
+    const a = h("a", { href: url, download: arquivo });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
   function baixarConsultas(consultas) {
     const linhas = [["Data", "CNPJ", "Razão social", "Placa", "Finalidade", "Detalhe", "Situação", "Registros", "Identificador da consulta", "Custo (R$)"],
       ...consultas.map((q) => [dt(q.criado_em), cnpjFmt(q.cnpj), q.razao_social, q.placa, FINALIDADE[q.finalidade] || q.finalidade, q.detalhe,
         SIT_CONSULTA[q.situacao] || q.situacao, q.registros ?? "", q.consulta_uid ?? "", (q.custo_centavos / 100).toFixed(2).replace(".", ",")])];
-    const url = URL.createObjectURL(new Blob(["\ufeff" + linhas.map((l) => l.map(celulaCsv).join(";")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
-    const a = h("a", { href: url, download: "consultas-historico.csv" });
-    document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    baixarCsv("consultas-historico.csv", linhas);
   }
+
+  // ---------- consultas por usuário ----------
+  const TIPO_TODAS = { basica: "Placa", completa: "Completa", laudo: "Laudo cautelar", historico: "Histórico", leilao: "Leilão", gravame: "Gravame" };
+  const RESULTADO = { entregue: ["Entregue", "ok"], sem_registros: ["Sem registros", "azul"], sem_registro: ["Sem registros", "azul"], falha: ["Falha", "bad"], sem_resposta: ["Sem resposta", "warn"], reservado: ["Sem desfecho", "warn"] };
+  const nomeResultado = (x) => RESULTADO[x.resultado]?.[0] || x.resultado || "Sem desfecho";
+  TELAS.consultas = (c) => {
+    let pagina = 0, filtros = { id: param("conta") || "" };
+    const corpo = h("div", {}), conta = h("span", { class: "ferramentas" });
+    const busca = h("input", { type: "search", placeholder: "Nome ou e-mail da conta", maxlength: "100", autocomplete: "off", "aria-label": "Nome ou e-mail da conta" });
+    const placa = h("input", { type: "search", placeholder: "Placa", maxlength: "8", autocomplete: "off", "aria-label": "Placa" });
+    const de = h("input", { type: "date", "aria-label": "De" }), ate = h("input", { type: "date", "aria-label": "Até" });
+    const exportar = h("button", { class: "sec", type: "button" }, "Exportar planilha");
+    const lerFiltros = () => { filtros = { id: filtros.id, busca: busca.value.trim(), placa: placa.value.trim(), de: de.value, ate: ate.value }; };
+    const escolherConta = (id, rotulo) => {
+      filtros.id = id; pagina = 0;
+      conta.replaceChildren(id ? h("button", { class: "sec sm", type: "button", title: "Ver todas as contas", on: { click: () => escolherConta("") } }, `${rotulo || "Uma conta"} ✕`) : "");
+      carregar();
+    };
+    function carregar() {
+      return com(corpo, async () => {
+        const pedido = JSON.stringify([filtros, pagina]);
+        const r = await api("consultas_conta_listar", { ...filtros, pagina });
+        if (!corpo.isConnected || pedido !== JSON.stringify([filtros, pagina])) return;
+        corpo.replaceChildren(tabela([
+          ["Quando", (x) => dt(x.em)],
+          ["Conta", (x) => [h("button", { class: "sec sm", type: "button", title: "Filtrar por esta conta", on: { click: () => escolherConta(x.conta, x.email || x.nome) } }, x.nome),
+            h("div", { class: "small muted" }, x.email || "sem e-mail"), x.encerrada ? pill("Conta excluída", "warn") : null]],
+          ["Placa", (x) => h("span", { class: "mono" }, x.placa)],
+          ["Tipo", (x) => TIPO_TODAS[x.tipo] || x.tipo],
+          ["Origem", (x) => x.cache ? pill("cache", "ok") : pill("paga", "azul")],
+          ["Resultado", (x) => pill(nomeResultado(x), RESULTADO[x.resultado]?.[1] || "warn")],
+          ["IP", (x) => x.ip || "—"],
+          ["Aparelho", (x) => [x.aparelho || "—", x.versao_app ? h("div", { class: "small muted" }, `app ${x.versao_app}`) : null]],
+        ], r.itens), paginacao(r.total, "consulta(s)", pagina, (d) => { pagina += d; carregar(); }));
+      });
+    }
+    const form = h("form", { class: "ferramentas" }, busca, placa, h("span", { class: "muted small" }, "De"), de, h("span", { class: "muted small" }, "até"), ate,
+      h("button", { type: "submit" }, "Filtrar"), exportar, conta);
+    form.addEventListener("submit", (ev) => { ev.preventDefault(); lerFiltros(); pagina = 0; carregar(); });
+    exportar.addEventListener("click", async () => {
+      lerFiltros();
+      exportar.disabled = true;
+      try {
+        const r = await api("consultas_conta_exportar", filtros);
+        baixarCsv("consultas-por-usuario.csv", [["Data e hora", "Conta", "E-mail", "Conta excluída", "Placa", "Tipo", "Origem", "Resultado", "Fonte", "IP", "Aparelho", "Versão do app"],
+          ...r.itens.map((x) => [dt(x.em), x.nome, x.email, x.encerrada ? "sim" : "não", x.placa, TIPO_TODAS[x.tipo] || x.tipo, x.cache ? "cache" : "paga",
+            nomeResultado(x), x.fonte, x.ip, x.aparelho, x.versao_app])]);
+        aviso(r.total > r.itens.length ? `Planilha com as ${num(r.itens.length)} mais recentes de ${num(r.total)}. Filtre por período para levar o restante.` : `Planilha com ${num(r.itens.length)} consulta(s).`);
+      } catch (e) { erro(e); }
+      exportar.disabled = false;
+    });
+    c.replaceChildren(form, h("p", { class: "muted small" }, "Consultas de placa, laudos e históricos. Dado pessoal: cada leitura e cada exportação fica registrada na auditoria."), corpo);
+    if (filtros.id) conta.replaceChildren(h("button", { class: "sec sm", type: "button", title: "Ver todas as contas", on: { click: () => escolherConta("") } }, "Uma conta ✕"));
+    carregar();
+  };
   function decidirEmpresa(l, situacao, aoSalvar) {
     const nome = `${l.razao_social} (${cnpjFmt(l.cnpj)})`;
     const motivo = h("input", { maxlength: "200", autocomplete: "off" });
@@ -1583,7 +1645,7 @@
   });
 
   // ---------- auditoria ----------
-  const ACOES_AUD = ["acesso_negado", "usuario_banir", "usuario_conceder_dias", "usuario_retirar_dias", "usuario_link_acesso", "usuarios_listar", "usuario_detalhe", "despachante_criar", "despachante_editar", "despachante_verificar", "despachante_regenerar_codigo", "identidade_ver", "identidade_corrigir", "vinculo_revogar", "pacote_revogar", "anuncio_publicar", "anuncio_excluir", "denuncia_descartar", "config_definir", "admin_adicionar", "admin_alterar", "master_definir", "uso_detalhe", "consultas_listar", "assinantes_listar"];
+  const ACOES_AUD = ["acesso_negado", "consultas_conta_listar", "consultas_conta_exportar", "usuario_banir", "usuario_conceder_dias", "usuario_retirar_dias", "usuario_link_acesso", "usuarios_listar", "usuario_detalhe", "despachante_criar", "despachante_editar", "despachante_verificar", "despachante_regenerar_codigo", "identidade_ver", "identidade_corrigir", "vinculo_revogar", "pacote_revogar", "anuncio_publicar", "anuncio_excluir", "denuncia_descartar", "config_definir", "admin_adicionar", "admin_alterar", "master_definir", "uso_detalhe", "consultas_listar", "assinantes_listar"];
   TELAS.auditoria = (c) => {
     let pagina = 0, acao = "";
     const corpo = h("div", {});
