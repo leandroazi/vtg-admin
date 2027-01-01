@@ -95,6 +95,7 @@
     origem_nao_permitida: "Este endereço não está autorizado a usar o painel.",
     nao_em_si_mesmo: "Esta ação não pode ser feita na sua própria conta.",
     dias_invalidos: "Informe de 1 a 365 dias.",
+    perfil_invalido: "Escolha um perfil da lista.",
     conta_sem_login: "Só dá para conceder dias a uma conta com login.",
     ja_tem_perfil_pago: "Esta conta já tem perfil pago.",
     prazo_longo: "O prazo passaria de dois anos. Conceda menos dias.",
@@ -605,7 +606,7 @@
         if (!lista.isConnected) return;
         lista.replaceChildren(
           tabela([
-            ["Nome", (u) => [nomeConta(u), h("br"), u.banido ? pill("Bloqueada", "bad") : null, u.master ? pill("Master", "warn") : null, u.concedido_ate ? pill(`Premium: ${diasQueRestam(u.concedido_ate)} d`, "prata") : null, (u.papeis || []).map((p) => pill(p, "azul"))]],
+            ["Nome", (u) => [nomeConta(u), h("br"), u.banido ? pill("Bloqueada", "bad") : null, u.master ? pill("Master", "warn") : null, u.concedido_ate ? pill(`${nomeDoPerfil(u.concedido_plano)}: ${diasQueRestam(u.concedido_ate)} d`, "prata") : null, (u.papeis || []).map((p) => pill(p, "azul"))]],
             ["E-mail", (u) => u.email || h("span", { class: "muted" }, u.anonimo ? "sem login" : "—")],
             ["Telefone", (u) => u.telefone || "—"], ["Criada", (u) => dt(u.criado_em)], ["Último acesso", (u) => dt(u.ultimo_acesso)],
           ], r.itens, (u) => detalheUsuario(u.id, carregar)),
@@ -619,7 +620,9 @@
     carregar();
   };
 
-  // dias de Premium concedidos: o plano da conta e o formulário
+  // perfil concedido por alguns dias: o plano da conta e o formulário
+  const PERFIS = { essencial: "Essencial", premium: "Premium", platinum: "Platinum", livre: "Sem limite" };
+  const nomeDoPerfil = (p) => PERFIS[p] || PERFIS.premium;
   const UM_DIA = 86400000;
   const diasQueRestam = (ate) => Math.max(1, Math.ceil((new Date(ate).getTime() - Date.now()) / UM_DIA));
   const PLANO_DO_PRODUTO = { "com.leandroazi.giro.essencial.mensal": "Essencial", "com.leandroazi.giro.premium.mensal": "Premium", "com.leandroazi.giro.platinum.mensal": "Platinum" };
@@ -632,28 +635,36 @@
     const texto = adm ? "Administrador, sem limites"
       : d.master ? "Master, sem limites"
       : assinante ? `Assinante ${PLANO_DO_PRODUTO[d.assinatura.produto] || ""} até ${dt(d.assinatura.validade)}`
-      : concedido ? [pill(`Premium concedido: restam ${diasQueRestam(concedido.ate)} dia(s)`, "prata"), h("div", { class: "small muted" }, `Até ${dt(concedido.ate)} · última concessão: ${concedido.dias} dia(s) em ${dt(concedido.concedido_em)}`)]
+      : concedido ? [pill(`${nomeDoPerfil(concedido.plano)} concedido: restam ${diasQueRestam(concedido.ate)} dia(s)`, "prata"), h("div", { class: "small muted" }, `Até ${dt(concedido.ate)} · última concessão: ${concedido.dias} dia(s) em ${dt(concedido.concedido_em)}`)]
       : d.conta.anonimo ? "Grátis (sem login)"
       : vale(testeAte) ? `Teste de 7 dias até ${dt(testeAte)}` : "Grátis";
     return { texto, concedido, pago: adm || d.master || assinante };
   }
 
-  function formDias(id, nome, aoSalvar) {
+  function formDias(id, nome, atual, aoSalvar) {
+    const opcoes = Object.entries(PERFIS).filter(([k]) => k !== "livre" || eu.nivel === "dono");
+    const escolhido = atual && opcoes.some(([k]) => k === atual.plano) ? atual.plano : "premium";
+    const perfil = h("select", {}, opcoes.map(([k, t]) => h("option", { value: k, selected: k === escolhido }, t)));
     const dias = h("input", { type: "number", min: "1", max: "365", step: "1", required: true, value: "30", inputmode: "numeric" });
     const atalhos = h("div", { class: "atalhos" }, [7, 15, 30, 90].map((n) => h("button", { class: "sec sm", type: "button", on: { click: () => { dias.value = String(n); } } }, `${n} dias`)));
+    const nota = h("div", {});
+    const explicar = () => nota.replaceChildren(...[
+      perfil.value === "livre" ? h("div", { class: "msg warn" }, "Sem limite: consultas, laudos e históricos sem cota, pagos com o seu saldo nos fornecedores.") : null,
+      atual && perfil.value !== atual.plano ? h("div", { class: "msg warn" }, `Troca o ${nomeDoPerfil(atual.plano)} que a conta tem hoje: os ${diasQueRestam(atual.ate)} dia(s) restantes dele deixam de valer.`) : null].filter(Boolean));
+    perfil.addEventListener("change", explicar); explicar();
     const aviso1 = h("div", {});
     const ok = h("button", { type: "submit" }, "Conceder");
-    const f = h("form", {}, campo("Dias de uso com as funções do plano pago", dias), atalhos,
-      h("p", { class: "muted small" }, "Os dias se somam ao que a conta já tem (teste ou dias concedidos antes). O app mostra a coroa prata, o aviso e quantos dias restam."), aviso1, h("div", { class: "rod" }, ok));
-    const j = janela(`Dias de uso · ${nome}`, f);
+    const f = h("form", {}, campo("Perfil", perfil), campo("Dias de uso", dias), atalhos, nota,
+      h("p", { class: "muted small" }, "Os dias começam depois do teste de 7 dias e, no mesmo perfil, se somam ao que já foi concedido. O app mostra a coroa prata, o aviso e quantos dias restam."), aviso1, h("div", { class: "rod" }, ok));
+    const j = janela(`Perfil e dias · ${nome}`, f);
     f.addEventListener("submit", async (ev) => {
       ev.preventDefault(); ok.disabled = true; aviso1.replaceChildren();
       try {
-        const r = await api("usuario_conceder_dias", { id, dias: Number(dias.value) });
-        j.fechar(); aviso(`Concedidos ${r.dias} dia(s). Acesso até ${dt(r.ate)}.`); aoSalvar();
+        const r = await api("usuario_conceder_dias", { id, dias: Number(dias.value), plano: perfil.value });
+        j.fechar(); aviso(`${nomeDoPerfil(r.plano)} por ${r.dias} dia(s). Acesso até ${dt(r.ate)}.`); aoSalvar();
       } catch (e) { aviso1.append(h("div", { class: "msg err" }, textoErro(e))); ok.disabled = false; if (e.codigo === "nao_autorizado") erro(e); }
     });
-    dias.focus();
+    perfil.focus();
   }
 
   // tornar uma conta administradora, direto da tela dela
@@ -699,7 +710,7 @@
     let jan;
     if (nivel >= 2) botoes.push(botao("Ver consultas", "sec", () => { jan.fechar(); location.hash = `#/consultas?conta=${id}`; }));
     if (nivel >= 2 && id !== eu.id) {
-      if (!plano.pago && !cc.anonimo) botoes.push(botao("Adicionar dias de uso", "", () => formDias(id, nome, () => recarregar(jan))));
+      if (!plano.pago && !cc.anonimo) botoes.push(botao("Conceder perfil e dias", "", () => formDias(id, nome, plano.concedido, () => recarregar(jan))));
       if (plano.concedido) botoes.push(botao("Retirar dias concedidos", "sec", async () => {
         if (!(await confirmar("Retirar dias concedidos", "A conta perde os dias que ainda restam e volta ao plano que tinha.", "Retirar", true))) return;
         await api("usuario_retirar_dias", { id }); aviso("Dias retirados."); recarregar(jan);
